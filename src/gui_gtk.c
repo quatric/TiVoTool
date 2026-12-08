@@ -1,0 +1,449 @@
+/* TiVoTool for Linux (GTK 3). */
+#include <gtk/gtk.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "tt.h"
+
+enum { C_NAME, C_SIZE, C_PATH, C_DIR, C_LOADED, C_N };
+
+static GtkWidget *g_win, *g_status, *g_bar, *g_cancel, *g_view;
+static GtkTreeStore *g_store;
+static tt_image *g_img;
+static volatile int g_cancelf, g_busy, g_serving, g_stop;
+
+typedef struct { int kind; char src[1100], dst[1100], path[1100]; int dir; uint64_t size, fmt, force; char msg[300]; int rc; } job_t;
+
+static void set_status(const char *s) { gtk_label_set_text(GTK_LABEL(g_status), s); }
+
+static void alert(const char *title, const char *msg, GtkMessageType t)
+{
+    GtkWidget *d = gtk_message_dialog_new(GTK_WINDOW(g_win), GTK_DIALOG_MODAL, t, GTK_BUTTONS_OK, "%s", title);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(d), "%s", msg);
+    gtk_dialog_run(GTK_DIALOG(d));
+    gtk_widget_destroy(d);
+}
+
+static void fill(GtkTreeIter *parent, const char *path)
+{
+    tt_dirent *d;
+    int n;
+    if (!g_img || g_img->root->readdir(g_img->root, path, &d, &n)) return;
+    for (int i = 0; i < n; i++) {
+        char p[1200], sz[32] = "";
+        snprintf(p, sizeof p, "%s%s%s", path, strcmp(path, "/") ? "/" : "", d[i].name);
+        if (!d[i].is_dir) tt_fmt_size(d[i].size, sz, sizeof sz);
+        GtkTreeIter it, dummy;
+        gtk_tree_store_append(g_store, &it, parent);
+        gtk_tree_store_set(g_store, &it, C_NAME, d[i].name, C_SIZE, sz, C_PATH, p, C_DIR, d[i].is_dir, C_LOADED, FALSE, -1);
+        if (d[i].is_dir) gtk_tree_store_append(g_store, &dummy, &it); /* placeholder so the row can expand */
+    }
+    tt_dirents_free(d);
+}
+
+static gboolean on_expand(GtkTreeView *v, GtkTreeIter *it, GtkTreePath *p, gpointer u)
+{
+    (void)v; (void)p; (void)u;
+    gboolean loaded;
+    gchar *path;
+    gtk_tree_model_get(GTK_TREE_MODEL(g_store), it, C_LOADED, &loaded, C_PATH, &path, -1);
+    if (!loaded) {
+        GtkTreeIter child;
+        while (gtk_tree_model_iter_children(GTK_TREE_MODEL(g_store), &child, it)) gtk_tree_store_remove(g_store, &child);
+        fill(it, path);
+        gtk_tree_store_set(g_store, it, C_LOADED, TRUE, -1);
+    }
+    g_free(path);
+    return FALSE;
+}
+
+static void open_path(const char *p)
+{
+    char err[256] = "";
+    tt_image *ni = tt_image_open(p, NULL, err, sizeof err);
+    if (!ni) { tt_sfx(TT_SFX_ERROR); alert("Cannot open image", err, GTK_MESSAGE_ERROR); return; }
+    if (g_img) tt_image_close(g_img);
+    g_img = ni;
+    gtk_tree_store_clear(g_store);
+    fill(NULL, "/");
+    set_status(g_img->info);
+    tt_sfx(TT_SFX_OPEN);
+    tt_discord_presence("Browsing a TiVo image", g_img->fmt);
+}
+
+static char *choose(const char *title, GtkFileChooserAction act, const char *accept)
+{
+    GtkWidget *d = gtk_file_chooser_dialog_new(title, GTK_WINDOW(g_win), act, "_Cancel", GTK_RESPONSE_CANCEL, accept, GTK_RESPONSE_ACCEPT, NULL);
+    if (act == GTK_FILE_CHOOSER_ACTION_SAVE) gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(d), TRUE);
+    char *r = NULL;
+    if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT) r = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(d));
+    gtk_widget_destroy(d);
+    return r;
+}
+
+static void on_open(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    char *f = choose("Open a TiVo image, VHD, zip or backup", GTK_FILE_CHOOSER_ACTION_OPEN, "_Open");
+    if (f) { open_path(f); g_free(f); }
+}
+
+static void on_info(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    if (!g_img) return;
+    GString *s = g_string_new(NULL);
+    g_string_append_printf(s, "%s\n%s\n\n", g_img->path, g_img->info);
+    tt_disk *d = g_img->disk ? g_img->disk : (g_img->bak ? tt_bak_disk(g_img->bak) : NULL);
+    if (d) for (int i = 0; i < d->nparts; i++) {
+        char sz[32];
+        tt_fmt_size(d->parts[i].sectors * 512, sz, sizeof sz);
+        g_string_append_printf(s, "%2d  %-26s %-18s %10s  %s\n", d->parts[i].num, d->parts[i].name, d->parts[i].type, sz, tt_part_kind(&d->parts[i]));
+    }
+    alert("Image information", s->str, GTK_MESSAGE_INFO);
+    g_string_free(s, TRUE);
+}
+
+/* ------------------------------------------------------------------ jobs */
+static gboolean ui_prog(gpointer p)
+{
+    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(g_bar), (double)GPOINTER_TO_INT(p) / 1000.0);
+    return G_SOURCE_REMOVE;
+}
+static void prog(void *ud, uint64_t d, uint64_t t)
+{
+    (void)ud;
+    g_idle_add(ui_prog, GINT_TO_POINTER(t ? (int)(d * 1000 / t) : 0));
+}
+
+static int copy_one(const char *path, const char *dest, uint64_t size)
+{
+    FILE *f = fopen(dest, "wb");
+    if (!f) return -1;
+    uint8_t *buf = malloc(1 << 20);
+    uint64_t off = 0;
+    int rc = 0;
+    while (!g_cancelf) {
+        int64_t r = g_img->root->read(g_img->root, path, off, buf, 1 << 20);
+        if (r < 0) { rc = -1; break; }
+        if (!r) break;
+        if (fwrite(buf, 1, (size_t)r, f) != (size_t)r) { rc = -1; break; }
+        off += (uint64_t)r;
+        g_idle_add(ui_prog, GINT_TO_POINTER(size ? (int)(off * 1000 / size) : 0));
+    }
+    free(buf);
+    fclose(f);
+    return g_cancelf ? -2 : rc;
+}
+static int copy_tree(const char *path, const char *dest, int dir, uint64_t size)
+{
+    if (!dir) return copy_one(path, dest, size);
+    g_mkdir_with_parents(dest, 0755);
+    tt_dirent *d;
+    int n, rc = 0;
+    if (g_img->root->readdir(g_img->root, path, &d, &n)) return -1;
+    for (int i = 0; i < n && !g_cancelf; i++) {
+        char *sp = g_strdup_printf("%s%s%s", path, strcmp(path, "/") ? "/" : "", d[i].name);
+        char *dp = g_build_filename(dest, d[i].name, NULL);
+        if (copy_tree(sp, dp, d[i].is_dir, d[i].size)) rc = -1;
+        g_free(sp);
+        g_free(dp);
+    }
+    tt_dirents_free(d);
+    return rc;
+}
+
+static gboolean job_done(gpointer p)
+{
+    job_t *j = p;
+    g_busy = 0;
+    gtk_widget_hide(g_bar);
+    gtk_widget_hide(g_cancel);
+    if (j->rc && j->msg[0]) alert("TiVoTool", j->msg, GTK_MESSAGE_ERROR);
+    set_status(j->rc == 0 ? "Done." : (g_cancelf ? "Cancelled." : "Failed."));
+    tt_sfx(j->rc == 0 ? TT_SFX_DONE : TT_SFX_ERROR);
+    g_free(j);
+    return G_SOURCE_REMOVE;
+}
+static gpointer job_main(gpointer p)
+{
+    job_t *j = p;
+    if (j->kind == 1 || j->kind == 2) {
+        tt_copy_opts o;
+        memset(&o, 0, sizeof o);
+        o.fmt = (tt_outfmt)j->fmt; o.swab_out = -1; o.force = (int)j->force; o.level = 6; o.progress = prog; o.cancel = &g_cancelf;
+        j->rc = j->kind == 1 ? tt_backup(j->src, j->dst, &o, j->msg, sizeof j->msg) : tt_restore(j->src, j->dst, &o, j->msg, sizeof j->msg);
+    } else
+        j->rc = copy_tree(j->path, j->dst, j->dir, j->size);
+    g_idle_add(job_done, j);
+    return NULL;
+}
+static void start_job(job_t *j, const char *what)
+{
+    if (g_busy) { g_free(j); return; }
+    g_busy = 1; g_cancelf = 0;
+    set_status(what);
+    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(g_bar), 0);
+    gtk_widget_show(g_bar);
+    gtk_widget_show(g_cancel);
+    g_thread_unref(g_thread_new("job", job_main, j));
+}
+
+static void on_cancel(GtkWidget *w, gpointer u) { (void)w; (void)u; g_cancelf = 1; }
+
+static void on_backup(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    GtkWidget *d = gtk_dialog_new_with_buttons("Back up a drive or image", GTK_WINDOW(g_win), GTK_DIALOG_MODAL, "_Cancel", GTK_RESPONSE_CANCEL, "_Continue", GTK_RESPONSE_ACCEPT, NULL);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_add(GTK_CONTAINER(box), gtk_label_new("Source: a TiVo drive (e.g. /dev/sdb, needs permission) or an image file"));
+    GtkWidget *en = gtk_entry_new();
+    if (g_img) gtk_entry_set_text(GTK_ENTRY(en), g_img->path);
+    gtk_container_add(GTK_CONTAINER(box), en);
+    GtkWidget *cb = gtk_combo_box_text_new();
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(cb), "Raw image (.img)");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(cb), "Virtual hard disk (.vhd)");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(cb), "mfstools backup (.tbk)");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(cb), 0);
+    gtk_container_add(GTK_CONTAINER(box), cb);
+    gtk_widget_show_all(d);
+    int ok = gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT;
+    char *src = g_strdup(gtk_entry_get_text(GTK_ENTRY(en)));
+    int fmt = gtk_combo_box_get_active(GTK_COMBO_BOX(cb));
+    gtk_widget_destroy(d);
+    if (!ok || !src[0]) { g_free(src); return; }
+    char *dst = choose("Save backup as", GTK_FILE_CHOOSER_ACTION_SAVE, "_Save");
+    if (!dst) { g_free(src); return; }
+    job_t *j = g_new0(job_t, 1);
+    j->kind = 1;
+    snprintf(j->src, sizeof j->src, "%s", src);
+    snprintf(j->dst, sizeof j->dst, "%s", dst);
+    j->fmt = fmt == 1 ? TT_OUT_VHD : fmt == 2 ? TT_OUT_TBK : TT_OUT_RAW;
+    g_free(src);
+    g_free(dst);
+    start_job(j, "Backing up...");
+}
+
+static void on_restore(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    char *src = choose("Choose the image or backup to restore", GTK_FILE_CHOOSER_ACTION_OPEN, "_Open");
+    if (!src) return;
+    GtkWidget *d = gtk_dialog_new_with_buttons("Restore to", GTK_WINDOW(g_win), GTK_DIALOG_MODAL, "_Cancel", GTK_RESPONSE_CANCEL, "_Continue", GTK_RESPONSE_ACCEPT, NULL);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(d));
+    gtk_container_add(GTK_CONTAINER(box), gtk_label_new("Target drive (e.g. /dev/sdb) or a file to write. A drive is overwritten completely."));
+    GtkWidget *en = gtk_entry_new();
+    gtk_container_add(GTK_CONTAINER(box), en);
+    gtk_widget_show_all(d);
+    int ok = gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT;
+    char *dst = g_strdup(gtk_entry_get_text(GTK_ENTRY(en)));
+    gtk_widget_destroy(d);
+    if (!ok || !dst[0]) { g_free(src); g_free(dst); return; }
+    int dev = strncmp(dst, "/dev/", 5) == 0;
+    if (dev) {
+        GtkWidget *a = gtk_message_dialog_new(GTK_WINDOW(g_win), GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE, "Erase and restore this drive?");
+        gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(a), "All data on %s will be overwritten.", dst);
+        gtk_dialog_add_buttons(GTK_DIALOG(a), "_Cancel", GTK_RESPONSE_CANCEL, "_Erase and Restore", GTK_RESPONSE_ACCEPT, NULL);
+        int r = gtk_dialog_run(GTK_DIALOG(a));
+        gtk_widget_destroy(a);
+        if (r != GTK_RESPONSE_ACCEPT) { g_free(src); g_free(dst); return; }
+    }
+    job_t *j = g_new0(job_t, 1);
+    j->kind = 2;
+    j->force = (uint64_t)dev;
+    j->fmt = TT_OUT_RAW;
+    snprintf(j->src, sizeof j->src, "%s", src);
+    snprintf(j->dst, sizeof j->dst, "%s", dst);
+    g_free(src);
+    g_free(dst);
+    start_job(j, "Restoring...");
+}
+
+static int selected(char **path, int *dir, uint64_t *size)
+{
+    GtkTreeSelection *s = gtk_tree_view_get_selection(GTK_TREE_VIEW(g_view));
+    GtkTreeModel *m;
+    GtkTreeIter it;
+    if (!gtk_tree_selection_get_selected(s, &m, &it)) return 0;
+    gchar *sz = NULL;
+    gtk_tree_model_get(m, &it, C_PATH, path, C_DIR, dir, C_SIZE, &sz, -1);
+    g_free(sz);
+    *size = 0;
+    if (!*dir && g_img) {
+        tt_dirent st;
+        if (!g_img->root->stat(g_img->root, *path, &st)) *size = st.size;
+    }
+    return 1;
+}
+
+static void on_extract(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    char *path = NULL;
+    int dir;
+    uint64_t size;
+    if (!g_img || !selected(&path, &dir, &size)) return;
+    char *to = choose("Extract into folder", GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "_Extract Here");
+    if (!to) { g_free(path); return; }
+    const char *b = strrchr(path, '/');
+    job_t *j = g_new0(job_t, 1);
+    j->kind = 3; j->dir = dir; j->size = size;
+    snprintf(j->path, sizeof j->path, "%s", path);
+    char *dp = g_build_filename(to, b && b[1] ? b + 1 : "image", NULL);
+    snprintf(j->dst, sizeof j->dst, "%s", dp);
+    g_free(dp); g_free(to); g_free(path);
+    start_job(j, "Extracting...");
+}
+
+static void on_view(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    alert("View recording", "Extract the recording, then open it with mobipeg (github.com/quatric/mobipeg). In-app download of mobipeg is not wired into the GTK build yet.", GTK_MESSAGE_INFO);
+}
+
+static gpointer serve_main(gpointer p)
+{
+    (void)p;
+    char err[200] = "";
+    tt_http_serve(g_img, 8080, "127.0.0.1", &g_stop, err, sizeof err);
+    g_serving = 0;
+    return NULL;
+}
+static void on_share(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    if (!g_img) return;
+    if (g_serving) { g_stop = 1; set_status("Sharing stopped."); return; }
+    g_stop = 0; g_serving = 1;
+    g_thread_unref(g_thread_new("serve", serve_main, NULL));
+    set_status("Sharing on http://127.0.0.1:8080/ (this computer only). Choose Share again to stop.");
+    gtk_show_uri_on_window(GTK_WINDOW(g_win), "http://127.0.0.1:8080/", GDK_CURRENT_TIME, NULL);
+}
+
+static void on_sound(GtkCheckMenuItem *m, gpointer u)
+{
+    (void)u;
+    int on = gtk_check_menu_item_get_active(m);
+    tt_sfx_enable(on);
+    if (on) tt_sfx(TT_SFX_STARTUP);
+}
+static void on_discord(GtkCheckMenuItem *m, gpointer u)
+{
+    (void)u;
+    if (gtk_check_menu_item_get_active(m)) tt_discord_presence("Using TiVoTool", "TiVo drive tools");
+}
+static void on_about(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    GtkWidget *d = gtk_about_dialog_new();
+    gtk_about_dialog_set_program_name(GTK_ABOUT_DIALOG(d), "TiVoTool");
+    gtk_about_dialog_set_version(GTK_ABOUT_DIALOG(d), TT_VERSION);
+    gtk_about_dialog_set_comments(GTK_ABOUT_DIALOG(d), "Back up, restore, browse and serve TiVo drives and images.\n\nBuilt on MFS Tools (Steven Lang and the thess maintainers), mfs-utils, jmfs, tivodecode, tivolibre, kmttg, cTiVo, pyTivo, TiVoRPCPlus and zlib. See CREDITS.md.\nTiVo and the TiVo logo belong to their owners; TiVoTool is not affiliated with TiVo.");
+    gtk_about_dialog_set_license_type(GTK_ABOUT_DIALOG(d), GTK_LICENSE_GPL_3_0);
+    gtk_about_dialog_set_website(GTK_ABOUT_DIALOG(d), "https://github.com/quatric/TiVoTool");
+    gtk_window_set_transient_for(GTK_WINDOW(d), GTK_WINDOW(g_win));
+    gtk_dialog_run(GTK_DIALOG(d));
+    gtk_widget_destroy(d);
+}
+
+static GtkWidget *btn(GtkWidget *box, const char *t, GCallback cb)
+{
+    GtkWidget *b = gtk_button_new_with_label(t);
+    g_signal_connect(b, "clicked", cb, NULL);
+    gtk_box_pack_start(GTK_BOX(box), b, FALSE, FALSE, 0);
+    return b;
+}
+
+static void on_activate(GtkApplication *app, gpointer u)
+{
+    (void)u;
+    g_win = gtk_application_window_new(app);
+    gtk_window_set_title(GTK_WINDOW(g_win), "TiVoTool");
+    gtk_window_set_default_size(GTK_WINDOW(g_win), 960, 640);
+    GtkWidget *vb = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_container_add(GTK_CONTAINER(g_win), vb);
+
+    GtkWidget *mb = gtk_menu_bar_new(), *fm = gtk_menu_new(), *om = gtk_menu_new(), *hm = gtk_menu_new();
+    struct { GtkWidget *menu; const char *t; GCallback cb; int check; } mi[] = {
+        {fm, "Open Image...", G_CALLBACK(on_open), 0}, {fm, "Image Information", G_CALLBACK(on_info), 0}, {fm, "Extract Selected...", G_CALLBACK(on_extract), 0},
+        {fm, "Back Up...", G_CALLBACK(on_backup), 0}, {fm, "Restore...", G_CALLBACK(on_restore), 0},
+        {om, "Sound Effects", G_CALLBACK(on_sound), 1}, {om, "Discord Presence", G_CALLBACK(on_discord), 1}, {hm, "About TiVoTool", G_CALLBACK(on_about), 0}};
+    for (unsigned i = 0; i < sizeof mi / sizeof *mi; i++) {
+        GtkWidget *it = mi[i].check ? gtk_check_menu_item_new_with_label(mi[i].t) : gtk_menu_item_new_with_label(mi[i].t);
+        g_signal_connect(it, mi[i].check ? "toggled" : "activate", mi[i].cb, NULL);
+        gtk_menu_shell_append(GTK_MENU_SHELL(mi[i].menu), it);
+    }
+    const char *names[] = {"File", "Options", "Help"};
+    GtkWidget *menus[] = {fm, om, hm};
+    for (int i = 0; i < 3; i++) {
+        GtkWidget *top = gtk_menu_item_new_with_label(names[i]);
+        gtk_menu_item_set_submenu(GTK_MENU_ITEM(top), menus[i]);
+        gtk_menu_shell_append(GTK_MENU_SHELL(mb), top);
+    }
+    gtk_box_pack_start(GTK_BOX(vb), mb, FALSE, FALSE, 0);
+
+    GtkWidget *tb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_margin_start(tb, 8);
+    btn(tb, "Open Image...", G_CALLBACK(on_open));
+    btn(tb, "Extract...", G_CALLBACK(on_extract));
+    btn(tb, "View Recording", G_CALLBACK(on_view));
+    btn(tb, "Back Up...", G_CALLBACK(on_backup));
+    btn(tb, "Restore...", G_CALLBACK(on_restore));
+    btn(tb, "Share", G_CALLBACK(on_share));
+    btn(tb, "Info", G_CALLBACK(on_info));
+    gtk_box_pack_start(GTK_BOX(vb), tb, FALSE, FALSE, 0);
+
+    g_store = gtk_tree_store_new(C_N, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_BOOLEAN, G_TYPE_BOOLEAN);
+    g_view = gtk_tree_view_new_with_model(GTK_TREE_MODEL(g_store));
+    const char *cn[] = {"Name", "Size"};
+    for (int i = 0; i < 2; i++) {
+        GtkTreeViewColumn *c = gtk_tree_view_column_new_with_attributes(cn[i], gtk_cell_renderer_text_new(), "text", i, NULL);
+        gtk_tree_view_column_set_resizable(c, TRUE);
+        if (i == 0) gtk_tree_view_column_set_min_width(c, 520);
+        gtk_tree_view_append_column(GTK_TREE_VIEW(g_view), c);
+    }
+    g_signal_connect(g_view, "test-expand-row", G_CALLBACK(on_expand), NULL);
+    GtkWidget *sw = gtk_scrolled_window_new(NULL, NULL);
+    gtk_container_add(GTK_CONTAINER(sw), g_view);
+    gtk_box_pack_start(GTK_BOX(vb), sw, TRUE, TRUE, 0);
+
+    GtkWidget *sb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    g_status = gtk_label_new("Open a TiVo image, VHD, zip or .tbk/.bak backup (File > Open Image).");
+    gtk_label_set_xalign(GTK_LABEL(g_status), 0);
+    gtk_widget_set_margin_start(g_status, 8);
+    gtk_box_pack_start(GTK_BOX(sb), g_status, TRUE, TRUE, 0);
+    g_bar = gtk_progress_bar_new();
+    gtk_widget_set_size_request(g_bar, 220, -1);
+    gtk_box_pack_start(GTK_BOX(sb), g_bar, FALSE, FALSE, 0);
+    g_cancel = gtk_button_new_with_label("Cancel");
+    g_signal_connect(g_cancel, "clicked", G_CALLBACK(on_cancel), NULL);
+    gtk_box_pack_start(GTK_BOX(sb), g_cancel, FALSE, FALSE, 4);
+    gtk_box_pack_start(GTK_BOX(vb), sb, FALSE, FALSE, 4);
+
+    gtk_widget_show_all(g_win);
+    gtk_widget_hide(g_bar);
+    gtk_widget_hide(g_cancel);
+    tt_sfx_enable(0); /* off by default */
+}
+
+static void on_open_files(GApplication *app, GFile **files, int n, const char *hint, gpointer u)
+{
+    (void)hint; (void)u;
+    g_application_activate(app);
+    if (n > 0) {
+        char *p = g_file_get_path(files[0]);
+        if (p) { open_path(p); g_free(p); }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    GtkApplication *app = gtk_application_new("com.quatric.TiVoTool", G_APPLICATION_HANDLES_OPEN);
+    g_signal_connect(app, "activate", G_CALLBACK(on_activate), NULL);
+    g_signal_connect(app, "open", G_CALLBACK(on_open_files), NULL);
+    int rc = g_application_run(G_APPLICATION(app), argc, argv);
+    g_stop = 1;
+    if (g_img) tt_image_close(g_img);
+    g_object_unref(app);
+    return rc;
+}
