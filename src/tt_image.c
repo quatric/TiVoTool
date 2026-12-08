@@ -107,7 +107,7 @@ tt_image *tt_image_open(const char *path, const char *cache, char *err, size_t e
     uint8_t m4[4] = {0};
     tt_src *peek = tt_src_file(path, 0);
     if (!peek) { snprintf(err, el, "cannot open %s", path); free(im); return NULL; }
-    int isbak = !tt_read(peek, 0, m4, 4) && (!memcmp(m4, "TBAK", 4) || !memcmp(m4, "KABT", 4) || !memcmp(m4, "TBK3", 4) || !memcmp(m4, "3KBT", 4));
+    int isbak = !tt_read(peek, 0, m4, 4) && (!memcmp(m4, "TBAK", 4) || !memcmp(m4, "KABT", 4) || !memcmp(m4, "TBK3", 4) || !memcmp(m4, "3KBT", 4) || !memcmp(m4, "MFSL", 4));
     tt_close(peek);
     mroot *r = calloc(1, sizeof *r);
     if (isbak) {

@@ -25,6 +25,8 @@ build/tivotool backup /dev/rdisk4 backup.tbk
 
 ## Status
 
+Verified on real TiVo backups from the MarioCube restore-image library (MFS Live `.tbk` files from a Series 1, Series 2 and TiVo HD): the MFS tree, `@streams` recordings (real `.ty` data) and the ext root all browse and extract, and a backup converts to a raw image.
+
 Reading and imaging are tested against synthetic disks built by `tests/mkimage.c`. Real-world MFS, mfstools backups
 and Roamio-era images should be verified against your own drives before you rely on them for recovery.
 `tivotool decrypt in.TiVo out.mpg --mak KEY` decrypts TiVoToGo downloads (program and transport streams; a port of

@@ -79,6 +79,7 @@ struct tt_bak {
     vidx *idx; uint32_t nidx;
     int lsb, is64;
     tt_fs *fs; tt_mfs *mfs;
+    tt_src **extra; int nextra;
 };
 
 static uint32_t R32(const uint8_t *p, int le) { return le ? (uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0] : (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -211,6 +212,136 @@ static int open_v1(tt_bak *b, const uint8_t *h, char *err, size_t el)
     snprintf(b->info, sizeof b->info, "mfstools v1 backup, %s%s, %u raw partitions, %u MFS partitions, %u MFS blocks%s",
              b->comp ? "zlib compressed" : "uncompressed", b->le ? ", little-endian header" : "",
              nparts, nmfs, nblocks, (b->flags & BF_NOBSWAP) ? "" : ", source was byte swapped");
+    return 0;
+}
+
+
+/* ------------------------------------------------- MFS Live (WinMFS / DvrBARS) ----
+ * "MFSLIVEV002" backups, laid out as found by reading WinMFS's backup and restore code:
+ *   0xC4 header (little endian), the 512-byte boot sector, two tables of 40-byte partition records
+ *   (non-MFS partitions, then the MFS pair), each partition as one zlib stream, then the media runs:
+ *   0x18-byte {fsid, sectors, -, -, start sector (u64)} followed by that many raw sectors.
+ * Data is stored as it sits on the drive, so a byte-swapped Series 1 drive stays swapped. */
+static uint32_t L32(const uint8_t *p) { return R32(p, 1); }
+static uint64_t L64(const uint8_t *p) { return R64(p, 1); }
+
+static void keep_src(tt_bak *b, tt_src *s)
+{
+    b->extra = realloc(b->extra, (size_t)(b->nextra + 1) * sizeof *b->extra);
+    b->extra[b->nextra++] = s;
+}
+
+typedef struct { int idx; uint64_t sectors, comp; int is_media; } lrec;
+
+static int open_live(tt_bak *b, tt_src *f, const uint8_t *h, char *err, size_t el)
+{
+    uint32_t n1 = L32(h + 0x68), n2 = L32(h + 0x6c), nmedia = L32(h + 0x74);
+    uint64_t t1 = L64(h + 0x8c), t2 = L64(h + 0x94), media_at = L64(h + 0x9c), d1 = L64(h + 0xa4), d2 = L64(h + 0xac);
+    int swab = (h[0x60] | h[0x61] << 8) != 0;
+    if (n1 > 32 || n2 > 32 || t1 < 0xc4 || t2 < 0xc4 || d1 < 0xc4) { snprintf(err, el, "implausible MFS Live header"); return -1; }
+    lrec r1[32], r2[32];
+    uint8_t rec[40];
+    for (uint32_t i = 0; i < n1 + n2; i++) {
+        uint64_t at = i < n1 ? t1 + 40ULL * i : t2 + 40ULL * (i - n1);
+        if (tt_read(f, at, rec, 40)) { snprintf(err, el, "truncated MFS Live partition table"); return -1; }
+        lrec *r = i < n1 ? &r1[i] : &r2[i - n1];
+        r->idx = (int)L32(rec); r->sectors = L64(rec + 24); r->comp = L64(rec + 32);
+        r->is_media = r->comp == 0;
+    }
+    int total = 1 + (int)n1 + (int)n2;
+    int maxnum = 1;
+    for (uint32_t i = 0; i < n1; i++) if (r1[i].idx > maxnum) maxnum = r1[i].idx;
+    for (uint32_t i = 0; i < n2; i++) if (r2[i].idx > maxnum) maxnum = r2[i].idx;
+    int slots = maxnum; /* the map has one slot per partition number, gaps are empty entries */
+    tt_part *tp = calloc((size_t)slots + 1, sizeof *tp);
+    vdisk *v = calloc(1, sizeof *v);
+    uint64_t cur = (uint64_t)slots + 1;
+    cur = (cur + 63) & ~63ULL;
+    uint64_t starts[64] = {0};
+    for (int k = 0; k < slots; k++) {
+        int num = k + 1;
+        tp[k].num = num;
+        snprintf(tp[k].name, 40, "Unused"); snprintf(tp[k].type, 40, "Apple_Free");
+        if (num == 1) { snprintf(tp[k].name, 40, "Apple"); snprintf(tp[k].type, 40, "Apple_partition_map"); tp[k].start = 1; tp[k].sectors = (uint64_t)slots; continue; }
+        const lrec *r = NULL; int pair = -1;
+        for (uint32_t i = 0; i < n1; i++) if (r1[i].idx == num) { r = &r1[i]; pair = 0; }
+        for (uint32_t i = 0; i < n2; i++) if (r2[i].idx == num) { r = &r2[i]; pair = 1; }
+        if (!r) { tp[k].start = cur; tp[k].sectors = 0; continue; }
+        const char *ty;
+        const char *nm = part_name(num, &ty);
+        uint64_t sz = r->sectors;
+        if (pair == 1) { snprintf(tp[k].name, 40, "MFS %s region", r->is_media ? "media" : "application"); snprintf(tp[k].type, 40, "MFS"); }
+        else { snprintf(tp[k].name, 40, "%s", nm); snprintf(tp[k].type, 40, "%s", ty); }
+        tp[k].start = cur; tp[k].sectors = sz;
+        starts[num] = cur;
+        cur += sz;
+    }
+    vd_add(v, 0, 512, f, 0xc4, NULL);
+    /* compressed partitions, in file order */
+    uint64_t pos = d1;
+    for (uint32_t i = 0; i < n1; i++) {
+        if (!r1[i].comp) continue;
+        tt_src *s = r1[i].comp == r1[i].sectors * 512 ? tt_src_slice(f, pos, r1[i].comp, 0) : tt_src_inflate(tt_src_slice(f, 0, (uint64_t)f->size, 0), pos, pos + r1[i].comp, 0, (int64_t)(r1[i].sectors * 512));
+        if (!s) { snprintf(err, el, "cannot read partition %d", r1[i].idx); return -1; }
+        keep_src(b, s);
+        vd_add(v, starts[r1[i].idx] * 512, r1[i].sectors * 512, s, 0, NULL);
+        pos += r1[i].comp;
+    }
+    pos = d2;
+    uint64_t mfs_off[33] = {0}, mfs_start[32] = {0};
+    int nm = 0;
+    for (uint32_t i = 0; i < n2; i++) {
+        mfs_start[nm] = starts[r2[i].idx];
+        mfs_off[nm + 1] = mfs_off[nm] + (r2[i].sectors & ~1023ULL);
+        nm++;
+        if (!r2[i].comp) continue;
+        tt_src *s = r2[i].comp == r2[i].sectors * 512 ? tt_src_slice(f, pos, r2[i].comp, 0) : tt_src_inflate(tt_src_slice(f, 0, (uint64_t)f->size, 0), pos, pos + r2[i].comp, 0, (int64_t)(r2[i].sectors * 512));
+        if (!s) { snprintf(err, el, "cannot read MFS partition %d", r2[i].idx); return -1; }
+        keep_src(b, s);
+        vd_add(v, starts[r2[i].idx] * 512, r2[i].sectors * 512, s, 0, NULL);
+        pos += r2[i].comp;
+    }
+    /* media runs: raw sectors at volume addresses */
+    uint64_t at = media_at;
+    uint8_t mh[24];
+    uint32_t seen = 0;
+    int64_t fsz = f->size;
+    while (seen < nmedia && at + 24 <= (uint64_t)fsz && !tt_read(f, at, mh, 24)) {
+        uint32_t cnt = L32(mh + 4);
+        uint64_t first = L64(mh + 16), src = at + 24;
+        uint64_t left = cnt;
+        while (left) {
+            int j;
+            for (j = nm - 1; j > 0 && first < mfs_off[j]; j--) ;
+            if (first >= mfs_off[nm]) break;
+            uint64_t span = mfs_off[j + 1] - first;
+            uint64_t n = left < span ? left : span;
+            if (first < mfs_off[j] || n == 0) break;
+            vd_add(v, (mfs_start[j] + (first - mfs_off[j])) * 512, n * 512, f, src, NULL);
+            src += n * 512; first += n; left -= n;
+        }
+        at += 24 + (uint64_t)cnt * 512;
+        seen++;
+    }
+    uint8_t *apm = calloc((size_t)slots, 512);
+    tt_apm_build(tp, slots, 0, apm);
+    if (swab) for (size_t i = 0; i + 1 < (size_t)slots * 512; i += 2) { uint8_t t = apm[i]; apm[i] = apm[i + 1]; apm[i + 1] = t; } /* the whole disk is swapped back below */
+    v->own_mem[v->nmem++] = apm;
+    vd_add(v, 512, (uint64_t)slots * 512, NULL, 0, apm);
+    (void)total;
+
+    tt_src *ds = calloc(1, sizeof *ds);
+    ds->p = v; ds->rd = vd_rd; ds->cl = vd_cl; ds->size = (int64_t)(cur * 512);
+    snprintf(ds->desc, sizeof ds->desc, "backup(%s)", b->path);
+    tt_disk *d = calloc(1, sizeof *d);
+    d->src = swab ? tt_src_swab(ds) : ds; d->parts = tp; d->nparts = slots; d->sectors = cur;
+    d->swab = swab;
+    snprintf(d->fmt, sizeof d->fmt, "mfslive");
+    b->disk = d;
+    char model[33] = "", soft[33] = "";
+    memcpy(model, h + 0x20, 32); memcpy(soft, h + 0x40, 32);
+    snprintf(b->info, sizeof b->info, "MFS Live backup (%.11s), model %s, software %s, %u partitions, %u media runs%s",
+             (const char *)h, model[0] ? model : "unknown", soft[0] ? soft : "unknown", n1 + n2, nmedia, swab ? ", byte swapped (Series 1)" : "");
     return 0;
 }
 
@@ -349,6 +480,14 @@ tt_bak *tt_bak_open(const char *path, const char *cache, char *err, size_t el)
     uint8_t h[512];
     if (f->size < 512 || tt_read(f, 0, h, 512)) { snprintf(err, el, "too small"); tt_close(f); return NULL; }
     int ver = 0, le = 0;
+    if (!memcmp(h, "MFSLIVEV00", 10)) {
+        tt_bak *b = calloc(1, sizeof *b);
+        b->ver = 2;
+        snprintf(b->path, sizeof b->path, "%s", path);
+        b->L = f;
+        if (open_live(b, f, h, err, el)) { tt_bak_close(b); return NULL; }
+        return b;
+    }
     if (!memcmp(h, "TBAK", 4)) { ver = 1; le = 0; }
     else if (!memcmp(h, "KABT", 4)) { ver = 1; le = 1; }
     else if (!memcmp(h, "TBK3", 4)) { ver = 3; le = 0; }
@@ -382,6 +521,8 @@ void tt_bak_close(tt_bak *b)
     tt_mfs_close(b->mfs);
     if (b->disk) { b->disk->src->cl(b->disk->src); free(b->disk->src); free(b->disk->parts); free(b->disk); }
     free(b->idx);
+    for (int i = 0; i < b->nextra; i++) tt_close(b->extra[i]);
+    free(b->extra);
     tt_close(b->L);
     free(b);
 }

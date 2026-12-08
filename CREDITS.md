@@ -46,3 +46,7 @@ affiliated with or endorsed by TiVo. The logo is used only to identify the platf
 - The optional sound effects (off by default) are the TiVo interface sounds, packed as in
   [GodModeWii](https://github.com/quatric/GodModeWii)'s `res/tivo.bin` (raw 32 kHz stereo PCM).
 - The logo is the TiVo 2011 logo from Wikimedia Commons (`TiVo_logo_2011_RGB.svg`), used only to identify the platform.
+
+## MFS Live backups
+
+- The `MFSLIVEV001/V002` `.tbk` layout was worked out by reading the backup and restore code of WinMFS (mfslive.org) in Ghidra, and checked against real backups from the MarioCube TiVo restore-image library.

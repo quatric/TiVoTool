@@ -303,7 +303,7 @@ int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *er
     uint8_t m4[4] = {0};
     tt_src *peek = tt_src_file(src, 0);
     if (!peek) { err_(err, el, "cannot open %s", src); return -1; }
-    int isbak = !tt_read(peek, 0, m4, 4) && (!memcmp(m4, "TBAK", 4) || !memcmp(m4, "KABT", 4) || !memcmp(m4, "TBK3", 4) || !memcmp(m4, "3KBT", 4));
+    int isbak = !tt_read(peek, 0, m4, 4) && (!memcmp(m4, "TBAK", 4) || !memcmp(m4, "KABT", 4) || !memcmp(m4, "TBK3", 4) || !memcmp(m4, "3KBT", 4) || !memcmp(m4, "MFSL", 4));
     tt_close(peek);
     if (isbak) {
         tt_bak *b = tt_bak_open(src, NULL, err, el);
