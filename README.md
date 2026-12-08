@@ -25,6 +25,8 @@ build/tivotool backup /dev/rdisk4 backup.tbk
 
 ## Status
 
+The Windows command-line core was run under Wine against real images (listing, extraction byte-identical to the macOS build, checksums). The FUSE driver compiles against macFUSE (`make FUSE=1`) but mounting could not be tested here because the macFUSE system extension was not enabled.
+
 Recording titles are read from the MFS database objects (Recording, Showing, Program) and shown in `@streams` as `Title - Episode [id].ty`; `tivotool titles <image>` lists them. Verified on real Series 1, Series 2 and DirecTV images; not confirmed on 64-bit (Roamio) volumes.
 
 `mfsadd` / `mfsexpand` (32-bit MFS: Series 1 to TiVo HD) default to a dry run; `--apply` writes. The checksum code is verified against real volumes (`tivotool verify`), and an expanded copy of a real Sony image re-verifies and re-opens, but this has not been tried on a physical TiVo drive: work on an image or a backup first. 64-bit (Roamio-class) volumes are refused.

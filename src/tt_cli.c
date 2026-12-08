@@ -2,6 +2,10 @@
 #include "tt.h"
 #include "tt_os.h"
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -335,6 +339,10 @@ extern void tt_print_credits(void);
 int main(int argc, char **argv)
 {
     if (argc < 2) { usage(); return 2; }
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY); /* cat and decrypt write raw bytes */
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
     signal(SIGINT, on_sig);
     const char *c = argv[1];
     argc -= 2; argv += 2;
