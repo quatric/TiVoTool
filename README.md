@@ -27,7 +27,9 @@ build/tivotool backup /dev/rdisk4 backup.tbk
 
 Reading and imaging are tested against synthetic disks built by `tests/mkimage.c`. Real-world MFS, mfstools backups
 and Roamio-era images should be verified against your own drives before you rely on them for recovery.
-Not implemented yet: applying `mfsadd`/`mfsexpand` (planning works), `.TiVo` decryption, restoring v3 (TBK3)
-backups onto a disk, recording titles from the MFS object schema.
+`tivotool decrypt in.TiVo out.mpg --mak KEY` decrypts TiVoToGo downloads (program and transport streams; a port of
+tivodecode-ng). It is only tested against a synthetic program stream, so treat transport-stream output as unverified.
+Not implemented yet: applying `mfsadd`/`mfsexpand` (planning works), restoring v3 (TBK3) backups onto a disk,
+recording titles from the MFS object schema.
 
 See [CREDITS.md](CREDITS.md). TiVoTool is licensed GPL-3.0-or-later (see LICENSE).

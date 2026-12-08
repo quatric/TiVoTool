@@ -58,7 +58,10 @@ $(BUILD)/tivotool: $(COREOBJ) $(BUILD)/tt_cli.o
 $(BUILD)/mkimage: tests/mkimage.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@ $(LDLIBS)
 
-test: $(BUILD)/tivotool $(BUILD)/mkimage
+$(BUILD)/mktivo: tests/mktivo.c src/tt_decrypt.c src/tt_turing_boxes.h | $(BUILD)
+	$(CC) $(CFLAGS) $< -o $@
+
+test: $(BUILD)/tivotool $(BUILD)/mkimage $(BUILD)/mktivo
 	sh tests/run.sh $(BUILD)
 
 $(BUILD):
