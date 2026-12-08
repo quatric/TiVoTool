@@ -9,6 +9,12 @@ Back up, restore, browse and serve TiVo drives and images, in one small cross-pl
   Byte swapping is detected and preserved.
 - **Explore:** list and extract files straight from the MFS inside any of the above, without restoring.
   Recording streams show under `/MFS/@streams`.
+- **TiVo network:** `tivotool tivo discover` (mDNS), `tivo remote <ip> <keys...>` (network remote on port 31339, or MindRPC with `--rpc --mak KEY`),
+  `tivo nowplaying <ip>` and `tivo pull <ip> <n|text> <out> [--decrypt out.mpg]` (TiVoConnect with your Media Access Key), and
+  `tivo hmo <folder>`, which announces a folder of MPEG files to the TiVo (UDP 2190 beacon plus TiVoConnect XML, as pyTivo and tivohmo do) so it shows in My Shows.
+  The macOS app has the same in a TiVo window (File > TiVo Remote and Recordings). Windows and GTK builds do not have the window yet.
+  This is the TiVoConnect/HMO transfer protocol, not the on-TiVo HME application SDK. Files are served as they are: no transcoding, so .ty files need remuxing elsewhere.
+  Tested only against local fake servers (no real TiVo was available); MindRPC needs `openssl` on PATH and some newer TiVos want a client certificate (`--cert`).
 - **Serve:** `tivotool serve` shares the image contents over HTTP with range requests.
 - **FUSE:** `tivotool mount` (build with `make FUSE=1`).
 - **View recordings:** `tivotool view file.ty` downloads the newest [mobipeg](https://github.com/quatric/mobipeg) on first

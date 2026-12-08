@@ -34,6 +34,7 @@
 
 static void progress_cb(void *ud, uint64_t done, uint64_t total);
 static volatile int g_serve_stop;
+void tt_mac_tivo_show(void);
 
 @implementation TTApp
 
@@ -393,6 +394,7 @@ static void *serve_thread(void *p)
 }
 
 /* ----------------------------------------------------------------- menus */
+- (void)tivoWindow:(id)s { tt_mac_tivo_show(); }
 - (void)toggleSound:(NSMenuItem *)m
 {
     BOOL on = !tt_sfx_enabled();
@@ -448,6 +450,7 @@ static void *serve_thread(void *p)
     [fm addItemWithTitle:@"Extract Selected..." action:@selector(extract:) keyEquivalent:@"e"];
     [fm addItemWithTitle:@"Back Up..." action:@selector(backup:) keyEquivalent:@"b"];
     [fm addItemWithTitle:@"Restore..." action:@selector(restore:) keyEquivalent:@"r"];
+    [fm addItemWithTitle:@"TiVo Remote and Recordings..." action:@selector(tivoWindow:) keyEquivalent:@"t"];
     [fileItem setSubmenu:fm];
     [NSApp setMainMenu:bar_];
 
@@ -473,7 +476,7 @@ static void *serve_thread(void *p)
     [cv addSubview:logo];
     struct { NSString *t; SEL a; CGFloat w; } bt[] = {
         {@"Open Image...", @selector(openImage:), 110}, {@"Extract...", @selector(extract:), 90}, {@"View Recording", @selector(viewSelected:), 120},
-        {@"Back Up...", @selector(backup:), 92}, {@"Restore...", @selector(restore:), 92}, {@"Share", @selector(serve:), 70}, {@"Info", @selector(showInfo:), 60}};
+        {@"Back Up...", @selector(backup:), 92}, {@"Restore...", @selector(restore:), 92}, {@"Share", @selector(serve:), 70}, {@"Info", @selector(showInfo:), 60}, {@"TiVo...", @selector(tivoWindow:), 80}};
     CGFloat x = 56;
     for (unsigned i = 0; i < sizeof bt / sizeof bt[0]; i++) {
         NSButton *b = [self button:bt[i].t action:bt[i].a x:x w:bt[i].w];

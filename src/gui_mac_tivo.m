@@ -1,0 +1,163 @@
+/* TiVo window for the macOS app: find a TiVo, press remote keys, list and download recordings, share a folder (HMO). */
+#import <Cocoa/Cocoa.h>
+#include "tt.h"
+
+@interface TTTivo : NSObject <NSTableViewDataSource> {
+    NSWindow *w;
+    NSTextField *ip, *mak, *msg;
+    NSTableView *tv;
+    NSMutableArray *rows;
+    tt_np_item *items;
+    int nitems;
+    volatile int hmoStop;
+    BOOL hmoOn;
+    NSButton *hmoBtn;
+}
+@end
+
+@implementation TTTivo
+- (void)say:(NSString *)s { dispatch_async(dispatch_get_main_queue(), ^{ [self->msg setStringValue:s]; }); }
+- (NSString *)macKey { return [[mak stringValue] length] ? [mak stringValue] : [NSString stringWithUTF8String:getenv("TIVO_MAK") ?: ""]; }
+- (NSButton *)btn:(NSString *)t sel:(SEL)s frame:(NSRect)f
+{
+    NSButton *b = [[NSButton alloc] initWithFrame:f];
+    [b setTitle:t]; [b setBezelStyle:NSRoundedBezelStyle]; [b setTarget:self]; [b setAction:s];
+    [[w contentView] addSubview:b];
+    return b;
+}
+- (NSTextField *)field:(NSRect)f ph:(NSString *)p
+{
+    NSTextField *t = [[NSTextField alloc] initWithFrame:f];
+    [t setPlaceholderString:p];
+    [[w contentView] addSubview:t];
+    return t;
+}
+- (void)show
+{
+    if (w) { [w makeKeyAndOrderFront:nil]; return; }
+    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 560) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [w setTitle:@"TiVo"]; [w setReleasedWhenClosed:NO];
+    ip = [self field:NSMakeRect(14, 520, 200, 24) ph:@"TiVo address"];
+    mak = [self field:NSMakeRect(222, 520, 150, 24) ph:@"Media Access Key"];
+    [self btn:@"Find TiVos" sel:@selector(discover:) frame:NSMakeRect(380, 518, 100, 28)];
+    [self btn:@"Now Playing" sel:@selector(nowPlaying:) frame:NSMakeRect(484, 518, 110, 28)];
+    [self btn:@"Download" sel:@selector(download:) frame:NSMakeRect(598, 518, 90, 28)];
+    struct { NSString *t, *k; } keys[] = {{@"TiVo", @"tivo"}, {@"Live TV", @"livetv"}, {@"Guide", @"guide"}, {@"Now Playing", @"nowshowing"}, {@"Info", @"info"}, {@"Exit", @"exit"},
+        {@"Up", @"up"}, {@"Down", @"down"}, {@"Left", @"left"}, {@"Right", @"right"}, {@"Select", @"select"}, {@"Play", @"play"}, {@"Pause", @"pause"}, {@"Rew", @"reverse"}, {@"FF", @"forward"}, {@"Replay", @"replay"}, {@"Advance", @"advance"}, {@"Ch +", @"channelup"}, {@"Ch -", @"channeldown"}, {@"Thumbs Up", @"thumbsup"}, {@"Thumbs Down", @"thumbsdown"}};
+    for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++) {
+        NSButton *b = [self btn:keys[i].t sel:@selector(key:) frame:NSMakeRect(14 + (i % 7) * 106, 480 - (i / 7) * 30, 100, 26)];
+        [b setIdentifier:keys[i].k];
+    }
+    NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(14, 80, 732, 310)];
+    [sv setHasVerticalScroller:YES];
+    tv = [[NSTableView alloc] initWithFrame:[sv bounds]];
+    struct { NSString *i, *t; CGFloat w; } cols[] = {{@"n", @"#", 36}, {@"date", @"Recorded", 130}, {@"title", @"Title", 360}, {@"size", @"Size", 90}, {@"min", @"Min", 50}};
+    for (unsigned i = 0; i < 5; i++) {
+        NSTableColumn *c = [[NSTableColumn alloc] initWithIdentifier:cols[i].i];
+        [[c headerCell] setStringValue:cols[i].t]; [c setWidth:cols[i].w]; [tv addTableColumn:c];
+    }
+    [tv setDataSource:self];
+    [sv setDocumentView:tv];
+    [[w contentView] addSubview:sv];
+    hmoBtn = [self btn:@"Share Folder to TiVo (HMO)..." sel:@selector(hmo:) frame:NSMakeRect(14, 44, 220, 28)];
+    msg = [[NSTextField alloc] initWithFrame:NSMakeRect(14, 12, 730, 22)];
+    [msg setBezeled:NO]; [msg setDrawsBackground:NO]; [msg setEditable:NO];
+    [msg setStringValue:@"Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info."];
+    [[w contentView] addSubview:msg];
+    [w center]; [w makeKeyAndOrderFront:nil];
+}
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)t { return nitems; }
+- (id)tableView:(NSTableView *)t objectValueForTableColumn:(NSTableColumn *)c row:(NSInteger)r
+{
+    tt_np_item *it = &items[r];
+    NSString *i = [c identifier];
+    if ([i isEqual:@"n"]) return @(r + 1);
+    if ([i isEqual:@"date"]) return [NSString stringWithUTF8String:it->date];
+    if ([i isEqual:@"title"]) return [NSString stringWithFormat:@"%s%s%s", it->title, it->episode[0] ? " - " : "", it->episode];
+    if ([i isEqual:@"size"]) { char b[32]; tt_fmt_size(it->size, b, sizeof b); return [NSString stringWithUTF8String:b]; }
+    return @(it->secs / 60);
+}
+- (void)discover:(id)s
+{
+    [msg setStringValue:@"Looking for TiVos..."];
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        tt_tivo t[16];
+        int n = tt_tivo_discover(t, 16, 4000);
+        NSString *a = n > 0 ? [NSString stringWithUTF8String:t[0].ip] : nil;
+        NSString *d = n > 0 ? [NSString stringWithFormat:@"Found %s (%s) at %s", t[0].name, t[0].platform, t[0].ip] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!a) { [self->msg setStringValue:@"No TiVo answered; type its address from its network settings."]; return; }
+            [self->ip setStringValue:a];
+            [self->msg setStringValue:d];
+        });
+    });
+}
+- (void)key:(NSButton *)b
+{
+    NSString *addr = [ip stringValue], *k = [b identifier], *m = [self macKey];
+    if (![addr length]) { [msg setStringValue:@"Enter the TiVo's address first."]; return; }
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        char e[300] = "";
+        const char *keys[1] = {[k UTF8String]};
+        int rc = tt_tivo_remote_legacy([addr UTF8String], keys, 1, 50, e, sizeof e);
+        if (rc && [m length]) rc = tt_tivo_remote_rpc([addr UTF8String], [m UTF8String], NULL, keys, 1, 50, e, sizeof e);
+        [self say:rc ? [NSString stringWithUTF8String:e] : [NSString stringWithFormat:@"Sent %@", k]];
+    });
+}
+- (void)nowPlaying:(id)s
+{
+    NSString *addr = [ip stringValue], *m = [self macKey];
+    if (![addr length] || ![m length]) { [msg setStringValue:@"The address and Media Access Key are needed."]; return; }
+    [msg setStringValue:@"Fetching Now Playing..."];
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        tt_np_item *it; int n; char e[300];
+        int rc = tt_tivo_nowplaying([addr UTF8String], [m UTF8String], &it, &n, e, sizeof e);
+        NSString *em = rc ? [NSString stringWithUTF8String:e] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (rc) { [self->msg setStringValue:em]; return; }
+            free(self->items); self->items = it; self->nitems = n;
+            [self->tv reloadData];
+            [self->msg setStringValue:[NSString stringWithFormat:@"%d recordings. Select one and press Download.", n]];
+        });
+    });
+}
+- (void)download:(id)s
+{
+    NSInteger r = [tv selectedRow];
+    if (r < 0 || r >= nitems) { [msg setStringValue:@"Select a recording first."]; return; }
+    NSSavePanel *sp = [NSSavePanel savePanel];
+    [sp setNameFieldStringValue:[NSString stringWithFormat:@"%s.TiVo", items[r].title]];
+    if ([sp runModal] != NSModalResponseOK) return;
+    NSString *out = [[sp URL] path], *addr = [ip stringValue], *m = [self macKey];
+    NSString *url = [NSString stringWithUTF8String:items[r].url];
+    [msg setStringValue:@"Downloading (this can take a while)..."];
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        char e[300];
+        int rc = tt_tivo_download([addr UTF8String], [m UTF8String], [url UTF8String], [out fileSystemRepresentation], 0, e, sizeof e);
+        [self say:rc ? [NSString stringWithUTF8String:e] : [NSString stringWithFormat:@"Saved %@. Decrypt it from the command line: tivotool decrypt file.TiVo out.mpg --mak KEY", out]];
+    });
+}
+- (void)hmo:(id)s
+{
+    if (hmoOn) { hmoStop = 1; hmoOn = NO; [hmoBtn setTitle:@"Share Folder to TiVo (HMO)..."]; [msg setStringValue:@"HMO sharing stopped."]; return; }
+    NSOpenPanel *op = [NSOpenPanel openPanel];
+    [op setCanChooseDirectories:YES]; [op setCanChooseFiles:NO];
+    if ([op runModal] != NSModalResponseOK) return;
+    NSString *dir = [[op URL] path];
+    hmoStop = 0; hmoOn = YES;
+    [hmoBtn setTitle:@"Stop Sharing"];
+    [msg setStringValue:[NSString stringWithFormat:@"Sharing %@ on port 7288; look under Now Playing > Music, Photos & More on the TiVo.", dir]];
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        char e[300] = "";
+        int rc = tt_hmo_serve([dir fileSystemRepresentation], 7288, "TiVoTool", &self->hmoStop, e, sizeof e);
+        if (rc) { [self say:[NSString stringWithUTF8String:e]]; self->hmoOn = NO; }
+    });
+}
+@end
+
+void tt_mac_tivo_show(void)
+{
+    static TTTivo *t;
+    if (!t) t = [[TTTivo alloc] init];
+    [t show];
+}

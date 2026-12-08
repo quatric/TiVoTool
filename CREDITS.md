@@ -54,3 +54,8 @@ affiliated with or endorsed by TiVo. The logo is used only to identify the platf
 ## MFS database objects
 
 - The object and attribute layout and the schema ids (Recording 14, Showing 7, Program 3, RecordingPart 39) come from krbaker/jmfs (`schema.txt` and the db object classes) and thess/mfstools (`mfsdbschema.c`).
+
+## TiVo network features
+- **wr0ngway/tivohmo** - the HMO beacon and TiVoConnect container/format XML layout.
+- **arantius' MindRPC gist** (gist 1009602) and **larsenv/TiVoRPCPlus**, **TiVoRPC** - the network remote and MRPC/2 framing, `bodyAuthenticate`, `keyEventSend`.
+- **pyTivo**, **kmttg** and **cTiVo** - TiVoConnect Now Playing queries, digest auth with the Media Access Key and TiVoToGo downloads.
