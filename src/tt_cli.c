@@ -17,6 +17,16 @@
 #include <unistd.h>
 #endif
 
+int tt_decrypt_main(int argc, char **argv);
+#ifdef _WIN32
+#include <strings.h>
+static const char *strcasestr(const char *h, const char *n)
+{
+    size_t l = strlen(n);
+    for (; *h; h++) if (!strncasecmp(h, n, l)) return h;
+    return NULL;
+}
+#endif
 static volatile int g_stop;
 static void on_sig(int s) { (void)s; g_stop = 1; }
 
@@ -38,6 +48,13 @@ static void usage(void)
         "  mount <image> <dir>               FUSE mount (builds with FUSE only)\n"
         "  decrypt <in.TiVo> <out> --mak KEY decrypt a downloaded .TiVo file to .ty\n"
         "  view <file.ty>                    open with mobipeg (downloaded on first use)\n"
+        "  tivo discover                     find TiVos on the network (mDNS)\n"
+        "  tivo remote <ip> <key>... [--rpc --mak KEY [--cert pem]] [--delay ms]\n"
+        "                                    press remote keys (network remote on port 31339, or MindRPC with --rpc)\n"
+        "  tivo nowplaying <ip> [--mak KEY]  list the recordings on a TiVo\n"
+        "  tivo pull <ip> <number|text> <out> [--mak KEY] [--ts] [--decrypt out.mpg]\n"
+        "                                    download a recording (TiVoToGo) and optionally decrypt it\n"
+        "  tivo hmo <folder> [--port N] [--name NAME]   show a folder of MPEG files in the TiVo's My Shows (HMO)\n"
         "  credits                           what this project is built on\n"
         "  version\n",
         stderr);
@@ -306,6 +323,104 @@ static int cmd_titles(int argc, char **argv)
     return 0;
 }
 
+
+static int read_mak(char *mak, size_t n)
+{
+    const char *e = getenv("TIVO_MAK");
+    if (e && *e) { snprintf(mak, n, "%s", e); return 0; }
+    const char *h = getenv("HOME");
+#ifdef _WIN32
+    if (!h) h = getenv("USERPROFILE");
+#endif
+    char p[600];
+    snprintf(p, sizeof p, "%s/.tivodecode_mak", h ? h : ".");
+    FILE *f = fopen(p, "r");
+    if (!f) return -1;
+    if (!fgets(mak, (int)n, f)) { fclose(f); return -1; }
+    fclose(f);
+    mak[strcspn(mak, "\r\n \t")] = 0;
+    return mak[0] ? 0 : -1;
+}
+
+static int cmd_tivo(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    const char *sub = argv[0];
+    argc--; argv++;
+    char mak[64] = "", e[400] = "", certp[512] = "";
+    int delay = 150, rpc = 0, ts = 0, port = 7288;
+    const char *decrypt_out = NULL, *name = NULL, *pos[16];
+    int np = 0, secs = 4;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--mak") && i + 1 < argc) snprintf(mak, sizeof mak, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--cert") && i + 1 < argc) snprintf(certp, sizeof certp, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--delay") && i + 1 < argc) delay = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--rpc")) rpc = 1;
+        else if (!strcmp(argv[i], "--ts")) ts = 1;
+        else if (!strcmp(argv[i], "--decrypt") && i + 1 < argc) decrypt_out = argv[++i];
+        else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
+        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) secs = atoi(argv[++i]);
+        else if (np < 16) pos[np++] = argv[i];
+    }
+    if (!strcmp(sub, "discover")) {
+        tt_tivo t[16];
+        int n = tt_tivo_discover(t, 16, secs * 1000);
+        if (n <= 0) { puts("no TiVo answered (mDNS can be blocked by Wi-Fi isolation or a firewall; try the address from the TiVo's network settings)"); return 1; }
+        for (int i = 0; i < n; i++) printf("%-16s %-24s %-14s %s\n", t[i].ip, t[i].name, t[i].platform, t[i].tsn);
+        return 0;
+    }
+    if (!strcmp(sub, "remote")) {
+        if (np < 2) { fprintf(stderr, "usage: tivotool tivo remote <ip> <key>...\nkeys: %s\n", tt_tivo_key_list()); return 2; }
+        int rc;
+        if (rpc) {
+            if (!mak[0]) read_mak(mak, sizeof mak);
+            if (!mak[0]) { fprintf(stderr, "tivotool: --rpc needs the Media Access Key (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n"); return 2; }
+            rc = tt_tivo_remote_rpc(pos[0], mak, certp[0] ? certp : NULL, pos + 1, np - 1, delay, e, sizeof e);
+        } else rc = tt_tivo_remote_legacy(pos[0], pos + 1, np - 1, delay, e, sizeof e);
+        if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        return 0;
+    }
+    if (!strcmp(sub, "nowplaying") || !strcmp(sub, "pull")) {
+        if (np < 1) { usage(); return 2; }
+        if (!mak[0]) read_mak(mak, sizeof mak);
+        if (!mak[0]) { fprintf(stderr, "tivotool: the Media Access Key is needed (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n"); return 2; }
+        tt_np_item *it; int n;
+        if (tt_tivo_nowplaying(pos[0], mak, &it, &n, e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        if (!strcmp(sub, "nowplaying")) {
+            for (int i = 0; i < n; i++) {
+                char sz[32]; tt_fmt_size(it[i].size, sz, sizeof sz);
+                printf("%3d  %-16s %9s %3u min  %s%s%s%s%s\n", i + 1, it[i].date, sz, it[i].secs / 60, it[i].title, it[i].episode[0] ? " - " : "", it[i].episode,
+                       it[i].in_progress ? "  [recording]" : "", it[i].protected_ ? "  [copy protected]" : "");
+            }
+            free(it);
+            return 0;
+        }
+        if (np < 3) { fprintf(stderr, "usage: tivotool tivo pull <ip> <number|text> <out>\n"); free(it); return 2; }
+        int pick = -1;
+        if (atoi(pos[1]) > 0 && atoi(pos[1]) <= n) pick = atoi(pos[1]) - 1;
+        else for (int i = 0; i < n && pick < 0; i++) if (strcasestr(it[i].title, pos[1]) || strcasestr(it[i].episode, pos[1])) pick = i;
+        if (pick < 0) { fprintf(stderr, "tivotool: nothing on the TiVo matches '%s'\n", pos[1]); free(it); return 1; }
+        fprintf(stderr, "downloading: %s%s%s\n", it[pick].title, it[pick].episode[0] ? " - " : "", it[pick].episode);
+        int rc = tt_tivo_download(pos[0], mak, it[pick].url, pos[2], ts, e, sizeof e);
+        free(it);
+        if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        if (decrypt_out) {
+            char *a[] = {(char *)pos[2], (char *)decrypt_out, "--mak", mak};
+            return tt_decrypt_main(4, a);
+        }
+        return 0;
+    }
+    if (!strcmp(sub, "hmo")) {
+        if (np < 1) { usage(); return 2; }
+        int rc = tt_hmo_serve(pos[0], port, name, &g_stop, e, sizeof e);
+        if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        return 0;
+    }
+    usage();
+    return 2;
+}
+
 static int cmd_serve(int argc, char **argv)
 {
     if (argc < 1) { usage(); return 2; }
@@ -355,6 +470,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
     if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
     if (!strcmp(c, "verify")) return cmd_verify(argc, argv);
+    if (!strcmp(c, "tivo")) return cmd_tivo(argc, argv);
     if (!strcmp(c, "titles")) return cmd_titles(argc, argv);
     if (!strcmp(c, "view")) return cmd_view(argc, argv);
     if (!strcmp(c, "decrypt")) return tt_decrypt_main(argc, argv);

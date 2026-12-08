@@ -1,0 +1,868 @@
+/* Talking to a TiVo over the network: discovery (mDNS), remote control (network remote on 31339 and MindRPC on 1413),
+ * Now Playing and downloads (TiVoConnect over HTTPS with the Media Access Key), and an HMO server that shows a folder of
+ * MPEG files in the TiVo's My Shows. Protocols follow pyTivo, tivohmo, kmttg and the arantius MindRPC notes (see CREDITS). */
+#include "tt.h"
+#include "tt_os.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET sock_t;
+#define CLOSESOCK closesocket
+#define SLEEP_MS(ms) Sleep(ms)
+#define POPEN _popen
+#define PCLOSE _pclose
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <dirent.h>
+#include <unistd.h>
+typedef int sock_t;
+#define CLOSESOCK close
+#define HAVE_STRCASESTR 1
+#define INVALID_SOCKET (-1)
+#define SLEEP_MS(ms) usleep((ms) * 1000)
+#define POPEN popen
+#define PCLOSE pclose
+#endif
+
+#ifdef _WIN32
+#include <strings.h>
+static const char *strcasestr_(const char *h, const char *n)
+{
+    size_t l = strlen(n);
+    for (; *h; h++) if (!strncasecmp(h, n, l)) return h;
+    return NULL;
+}
+#define strcasestr strcasestr_
+#endif
+static void net_init(void)
+{
+#ifdef _WIN32
+    static int done;
+    if (!done) { WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); done = 1; }
+#endif
+}
+static void seterr(char *e, size_t n, const char *fmt, const char *a) { if (e && n) snprintf(e, n, fmt, a ? a : ""); }
+
+/* ----------------------------------------------------------------- shell quoting for curl */
+static void shq(const char *s, char *o, size_t n)
+{
+    size_t k = 0;
+#ifdef _WIN32
+    if (k + 1 < n) o[k++] = '"';
+    for (; *s && k + 3 < n; s++) { if (*s == '"') o[k++] = '\\'; o[k++] = *s; }
+    if (k + 1 < n) o[k++] = '"';
+#else
+    if (k + 1 < n) o[k++] = '\'';
+    for (; *s && k + 5 < n; s++) {
+        if (*s == '\'') { memcpy(o + k, "'\\''", 4); k += 4; } else o[k++] = *s;
+    }
+    if (k + 1 < n) o[k++] = '\'';
+#endif
+    o[k] = 0;
+}
+static int valid_host(const char *h)
+{
+    if (!*h || strlen(h) > 253) return 0;
+    for (; *h; h++) if (!isalnum((unsigned char)*h) && *h != '.' && *h != '-' && *h != ':' && *h != '_') return 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------------- mDNS discovery */
+static int dn_name(const uint8_t *b, size_t len, size_t off, char *out, size_t on, size_t *next)
+{
+    size_t o = 0, jumps = 0;
+    int jumped = 0;
+    out[0] = 0;
+    for (;;) {
+        if (off >= len) return -1;
+        unsigned c = b[off];
+        if (!c) { off++; break; }
+        if ((c & 0xC0) == 0xC0) {
+            if (off + 1 >= len || ++jumps > 20) return -1;
+            size_t p = ((c & 0x3F) << 8) | b[off + 1];
+            if (!jumped) *next = off + 2;
+            jumped = 1; off = p; continue;
+        }
+        off++;
+        if (off + c > len) return -1;
+        if (o && o + 1 < on) out[o++] = '.';
+        for (unsigned i = 0; i < c && o + 1 < on; i++) out[o++] = (char)b[off + i];
+        off += c;
+    }
+    out[o] = 0;
+    if (!jumped) *next = off;
+    return 0;
+}
+static void dn_put(uint8_t *p, size_t *o, const char *name)
+{
+    while (*name) {
+        const char *d = strchr(name, '.');
+        size_t l = d ? (size_t)(d - name) : strlen(name);
+        p[(*o)++] = (uint8_t)l; memcpy(p + *o, name, l); *o += l;
+        name += l + (d ? 1 : 0);
+    }
+    p[(*o)++] = 0;
+}
+
+int tt_tivo_discover(tt_tivo *out, int max, int ms)
+{
+    net_init();
+    static const char *svc[] = {"_tivo-device._tcp.local", "_tivo-mindrpc._tcp.local", "_tivo-videos._tcp.local", "_tivo-remote._tcp.local"};
+    sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == INVALID_SOCKET) return -1;
+    struct sockaddr_in me = {0}, mc = {0};
+    me.sin_family = AF_INET; me.sin_addr.s_addr = htonl(INADDR_ANY); me.sin_port = 0;
+    if (bind(s, (struct sockaddr *)&me, sizeof me)) { CLOSESOCK(s); return -1; }
+    mc.sin_family = AF_INET; mc.sin_port = htons(5353); inet_pton(AF_INET, "224.0.0.251", &mc.sin_addr);
+    uint8_t q[512];
+    size_t o = 12;
+    memset(q, 0, 12);
+    q[5] = (uint8_t)(sizeof svc / sizeof *svc);
+    for (size_t i = 0; i < sizeof svc / sizeof *svc; i++) { dn_put(q, &o, svc[i]); q[o++] = 0; q[o++] = 12; q[o++] = 0x80; q[o++] = 1; } /* PTR, class IN + unicast-response */
+    sendto(s, (const char *)q, (int)o, 0, (struct sockaddr *)&mc, sizeof mc);
+    int n = 0;
+    time_t end = time(NULL) + (ms + 999) / 1000;
+    while (time(NULL) <= end && n < max) {
+        fd_set fs; FD_ZERO(&fs); FD_SET(s, &fs);
+        struct timeval tv = {0, 300000};
+        if (select((int)s + 1, &fs, NULL, NULL, &tv) <= 0) continue;
+        uint8_t b[2048];
+        struct sockaddr_in from; socklen_t fl = sizeof from;
+        int r = (int)recvfrom(s, (char *)b, sizeof b, 0, (struct sockaddr *)&from, &fl);
+        if (r < 12 || !(b[2] & 0x80)) continue;
+        char ip[48];
+        inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
+        unsigned an = (b[6] << 8 | b[7]) + (b[8] << 8 | b[9]) + (b[10] << 8 | b[11]);
+        size_t off = 12;
+        for (unsigned i = (b[4] << 8 | b[5]); i && off < (size_t)r; i--) { char nm[256]; if (dn_name(b, (size_t)r, off, nm, sizeof nm, &off)) break; off += 4; }
+        char inst[128] = "", plat[48] = "", tsn[24] = "";
+        int port = 0, istivo = 0;
+        for (unsigned i = 0; i < an && off + 10 <= (size_t)r; i++) {
+            char nm[256]; size_t nx;
+            if (dn_name(b, (size_t)r, off, nm, sizeof nm, &nx)) break;
+            off = nx;
+            unsigned type = b[off] << 8 | b[off + 1], rl = b[off + 8] << 8 | b[off + 9];
+            size_t rd = off + 10;
+            if (rd + rl > (size_t)r) break;
+            if (strstr(nm, "_tivo-")) istivo = 1;
+            if (type == 12) { char t[256]; size_t x; if (!dn_name(b, (size_t)r, rd, t, sizeof t, &x) && strstr(t, "._tivo-")) { snprintf(inst, sizeof inst, "%.*s", (int)(strstr(t, "._tivo-") - t), t); istivo = 1; } }
+            else if (type == 33 && rl >= 6) port = b[rd + 4] << 8 | b[rd + 5];
+            else if (type == 16) {
+                for (size_t p = rd; p < rd + rl;) {
+                    unsigned l = b[p++];
+                    if (p + l > rd + rl) break;
+                    char kv[96]; snprintf(kv, sizeof kv, "%.*s", (int)(l < 95 ? l : 95), (const char *)b + p);
+                    if (!strncasecmp(kv, "platform=", 9)) snprintf(plat, sizeof plat, "%s", kv + 9);
+                    else if (!strncasecmp(kv, "TSN=", 4)) snprintf(tsn, sizeof tsn, "%s", kv + 4);
+                    p += l;
+                }
+            }
+            off = rd + rl;
+        }
+        if (!istivo) continue;
+        int k;
+        for (k = 0; k < n; k++) if (!strcmp(out[k].ip, ip)) break;
+        if (k == n) { memset(&out[n], 0, sizeof out[n]); snprintf(out[n].ip, sizeof out[n].ip, "%s", ip); n++; }
+        if (inst[0] && !out[k].name[0]) snprintf(out[k].name, sizeof out[k].name, "%s", inst);
+        if (plat[0]) snprintf(out[k].platform, sizeof out[k].platform, "%s", plat);
+        if (tsn[0]) snprintf(out[k].tsn, sizeof out[k].tsn, "%s", tsn);
+        if (port && !out[k].port) out[k].port = port;
+    }
+    CLOSESOCK(s);
+    return n;
+}
+
+/* ------------------------------------------------------------ network remote (port 31339) */
+static const struct { const char *key, *ir; } IRMAP[] = {
+    {"tivo", "TIVO"}, {"livetv", "LIVETV"}, {"guide", "GUIDE"}, {"info", "INFO"}, {"exit", "EXIT"}, {"up", "UP"}, {"down", "DOWN"},
+    {"left", "LEFT"}, {"right", "RIGHT"}, {"select", "SELECT"}, {"thumbsup", "THUMBSUP"}, {"thumbsdown", "THUMBSDOWN"},
+    {"channelup", "CHANNELUP"}, {"channeldown", "CHANNELDOWN"}, {"record", "RECORD"}, {"display", "DISPLAY"}, {"directv", "DIRECTV"},
+    {"enter", "ENTER"}, {"clear", "CLEAR"}, {"play", "PLAY"}, {"pause", "PAUSE"}, {"slow", "SLOW"}, {"forward", "FORWARD"},
+    {"reverse", "REVERSE"}, {"standby", "STANDBY"}, {"nowshowing", "NOWSHOWING"}, {"replay", "REPLAY"}, {"advance", "ADVANCE"},
+    {"actiona", "ACTION_A"}, {"actionb", "ACTION_B"}, {"actionc", "ACTION_C"}, {"actiond", "ACTION_D"}, {"zoom", "ASPECT"},
+    {"0", "NUM0"}, {"1", "NUM1"}, {"2", "NUM2"}, {"3", "NUM3"}, {"4", "NUM4"}, {"5", "NUM5"}, {"6", "NUM6"}, {"7", "NUM7"}, {"8", "NUM8"}, {"9", "NUM9"},
+};
+const char *tt_tivo_key_list(void)
+{
+    return "tivo livetv guide info exit up down left right select thumbsup thumbsdown channelup channeldown record display enter clear play pause "
+           "slow forward reverse replay advance standby nowshowing actiona actionb actionc actiond zoom 0-9, ch:<number> (tune), teleport:<tivo|livetv|guide|nowplaying>, "
+           "text:<letters> (types into search boxes)";
+}
+
+static sock_t tcp_connect(const char *host, int port, int timeout_s)
+{
+    net_init();
+    char ps[16]; snprintf(ps, sizeof ps, "%d", port);
+    struct addrinfo hints = {0}, *ai = NULL;
+    hints.ai_socktype = SOCK_STREAM; hints.ai_family = AF_UNSPEC;
+    if (getaddrinfo(host, ps, &hints, &ai) || !ai) return INVALID_SOCKET;
+    sock_t s = INVALID_SOCKET;
+    for (struct addrinfo *a = ai; a; a = a->ai_next) {
+        s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (s == INVALID_SOCKET) continue;
+        struct timeval tv = {timeout_s, 0};
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof tv);
+        if (!connect(s, a->ai_addr, (int)a->ai_addrlen)) break;
+        CLOSESOCK(s); s = INVALID_SOCKET;
+    }
+    freeaddrinfo(ai);
+    return s;
+}
+
+static int legacy_cmd(sock_t s, const char *line, char *reply, size_t rn)
+{
+    char buf[200];
+    int l = snprintf(buf, sizeof buf, "%s\r", line);
+    if (send(s, buf, l, 0) != l) return -1;
+    int r = (int)recv(s, reply, (int)rn - 1, 0);
+    if (r > 0) { reply[r] = 0; return 0; }
+    reply[0] = 0;
+    return 0; /* some commands answer nothing */
+}
+
+int tt_tivo_remote_legacy(const char *ip, const char *const *keys, int n, int delay_ms, char *err, size_t el)
+{
+    if (!valid_host(ip)) { seterr(err, el, "bad address %s", ip); return -1; }
+    const char *rp = getenv("TT_TIVO_REMOTE_PORT"); /* tests only */
+    sock_t s = tcp_connect(ip, rp ? atoi(rp) : 31339, 5);
+    if (s == INVALID_SOCKET) { seterr(err, el, "cannot reach %s on port 31339 (enable Settings > Remote > Network Remote Control on the TiVo)", ip); return -1; }
+    char rep[256];
+    recv(s, rep, sizeof rep - 1, 0); /* banner, if any */
+    for (int i = 0; i < n; i++) {
+        char k[128], line[200];
+        snprintf(k, sizeof k, "%s", keys[i]);
+        for (char *c = k; *c; c++) *c = (char)tolower((unsigned char)*c);
+        line[0] = 0;
+        if (!strncmp(k, "ch:", 3)) snprintf(line, sizeof line, "SETCH %d", atoi(k + 3));
+        else if (!strncmp(k, "forcech:", 8)) snprintf(line, sizeof line, "FORCECH %d", atoi(k + 8));
+        else if (!strncmp(k, "teleport:", 9)) {
+            const char *t = k + 9;
+            snprintf(line, sizeof line, "TELEPORT %s", !strcmp(t, "nowplaying") ? "NOWPLAYING" : !strcmp(t, "livetv") ? "LIVETV" : !strcmp(t, "guide") ? "GUIDE" : "TIVO");
+        } else if (!strncmp(k, "text:", 5)) {
+            for (const char *c = k + 5; *c; c++) {
+                snprintf(line, sizeof line, "KEYBOARD %c", toupper((unsigned char)*c));
+                if (legacy_cmd(s, line, rep, sizeof rep)) { CLOSESOCK(s); seterr(err, el, "connection to %s dropped", ip); return -1; }
+                SLEEP_MS(delay_ms);
+            }
+            continue;
+        } else if (strlen(k) == 1 && isalpha((unsigned char)k[0])) {
+            snprintf(line, sizeof line, "KEYBOARD %c", toupper((unsigned char)k[0]));
+        } else {
+            for (size_t j = 0; j < sizeof IRMAP / sizeof *IRMAP; j++) if (!strcmp(IRMAP[j].key, k)) { snprintf(line, sizeof line, "IRCODE %s", IRMAP[j].ir); break; }
+        }
+        if (!line[0]) { CLOSESOCK(s); seterr(err, el, "unknown key '%s'", keys[i]); return -1; }
+        if (legacy_cmd(s, line, rep, sizeof rep)) { CLOSESOCK(s); seterr(err, el, "connection to %s dropped", ip); return -1; }
+        if (!strncmp(rep, "INVALID", 7)) { CLOSESOCK(s); seterr(err, el, "the TiVo rejected '%s'", keys[i]); return -1; }
+        SLEEP_MS(delay_ms);
+    }
+    CLOSESOCK(s);
+    return 0;
+}
+
+/* ------------------------------------------------------- MindRPC (TLS 1413) through openssl s_client */
+#ifndef _WIN32
+static const char *rpc_event_name(const char *k, char *buf, size_t n)
+{
+    static const struct { const char *in, *out; } M[] = {
+        {"tivo", "tivo"}, {"livetv", "liveTv"}, {"guide", "guide"}, {"info", "info"}, {"exit", "exit"}, {"up", "up"}, {"down", "down"}, {"left", "left"}, {"right", "right"},
+        {"select", "select"}, {"thumbsup", "thumbsUp"}, {"thumbsdown", "thumbsDown"}, {"channelup", "channelUp"}, {"channeldown", "channelDown"}, {"record", "record"},
+        {"enter", "enter"}, {"clear", "clear"}, {"play", "play"}, {"pause", "pause"}, {"slow", "slow"}, {"forward", "forward"}, {"reverse", "reverse"}, {"replay", "replay"},
+        {"advance", "advance"}, {"actiona", "actionA"}, {"actionb", "actionB"}, {"actionc", "actionC"}, {"actiond", "actionD"}, {"zoom", "zoom"}, {"nowshowing", "nowShowing"}, {"standby", "standby"},
+    };
+    for (size_t i = 0; i < sizeof M / sizeof *M; i++) if (!strcmp(M[i].in, k)) { snprintf(buf, n, "%s", M[i].out); return buf; }
+    return NULL;
+}
+
+typedef struct { int wfd, rfd; pid_t pid; int rpc_id; char buf[8192]; size_t have; } rpcconn;
+
+static int rpc_send(rpcconn *c, const char *type, const char *body_fields)
+{
+    char body[1024], hdr[1024], frame[3072];
+    snprintf(body, sizeof body, "{\"type\":\"%s\"%s%s}\n", type, body_fields && *body_fields ? "," : "", body_fields ? body_fields : "");
+    c->rpc_id++;
+    int hl = snprintf(hdr, sizeof hdr,
+                      "Type: request\r\nRpcId: %d\r\nSchemaVersion: 7\r\nContent-Type: application/json\r\nRequestType: %s\r\nResponseCount: single\r\nBodyId: \r\n"
+                      "X-ApplicationName: Quicksilver\r\nX-ApplicationVersion: 1.2\r\nX-ApplicationSessionId: 0x27%04x\r\n",
+                      c->rpc_id, type, (unsigned)(getpid() & 0xffff));
+    int fl = snprintf(frame, sizeof frame, "MRPC/2 %d %d\r\n%s\r\n%s", hl + 2, (int)strlen(body), hdr, body);
+    return write(c->wfd, frame, (size_t)fl) == fl ? 0 : -1;
+}
+/* read one MRPC/2 frame; the body lands in out */
+static int rpc_read(rpcconn *c, char *out, size_t on, int timeout_s)
+{
+    time_t end = time(NULL) + timeout_s;
+    for (;;) {
+        c->buf[c->have] = 0;
+        int hl = 0, bl = 0, sl = 0;
+        if (c->have > 8 && sscanf(c->buf, "MRPC/2 %d %d%n", &hl, &bl, &sl) == 2) {
+            char *nl = strstr(c->buf, "\r\n");
+            if (nl) {
+                size_t total = (size_t)(nl - c->buf) + 2 + (size_t)hl + (size_t)bl;
+                if (total <= c->have) {
+                    size_t bo = total - (size_t)bl;
+                    snprintf(out, on, "%.*s", bl < (int)on ? bl : (int)on - 1, c->buf + bo);
+                    memmove(c->buf, c->buf + total, c->have - total); c->have -= total;
+                    return 0;
+                }
+            }
+        }
+        if (c->have >= sizeof c->buf - 1) return -1;
+        fd_set fs; FD_ZERO(&fs); FD_SET(c->rfd, &fs);
+        struct timeval tv = {1, 0};
+        int r = select(c->rfd + 1, &fs, NULL, NULL, &tv);
+        if (r > 0) {
+            ssize_t n = read(c->rfd, c->buf + c->have, sizeof c->buf - 1 - c->have);
+            if (n <= 0) return -1;
+            c->have += (size_t)n;
+        } else if (time(NULL) > end) return -1;
+    }
+}
+static int rpc_open(rpcconn *c, const char *ip, const char *cert, char *err, size_t el)
+{
+    int in[2], outp[2];
+    memset(c, 0, sizeof *c);
+    if (pipe(in) || pipe(outp)) { seterr(err, el, "pipe failed%s", ""); return -1; }
+    char host[300]; snprintf(host, sizeof host, "%s:1413", ip);
+    const char *ossl = getenv("TT_OPENSSL"); if (!ossl) ossl = "openssl";
+    c->pid = fork();
+    if (c->pid < 0) return -1;
+    if (!c->pid) {
+        dup2(in[0], 0); dup2(outp[1], 1);
+        int dn = open("/dev/null", O_WRONLY); if (dn >= 0) dup2(dn, 2);
+        close(in[1]); close(outp[0]);
+        if (cert && *cert) execlp(ossl, ossl, "s_client", "-quiet", "-connect", host, "-cert", cert, "-key", cert, (char *)NULL);
+        else execlp(ossl, ossl, "s_client", "-quiet", "-connect", host, (char *)NULL);
+        _exit(127);
+    }
+    close(in[0]); close(outp[1]);
+    c->wfd = in[1]; c->rfd = outp[0];
+    signal(SIGPIPE, SIG_IGN);
+    return 0;
+}
+static void rpc_close(rpcconn *c) { close(c->wfd); close(c->rfd); kill(c->pid, SIGTERM); waitpid(c->pid, NULL, 0); }
+#endif
+
+int tt_tivo_remote_rpc(const char *ip, const char *mak, const char *cert, const char *const *keys, int n, int delay_ms, char *err, size_t el)
+{
+#ifdef _WIN32
+    (void)ip; (void)mak; (void)cert; (void)keys; (void)n; (void)delay_ms;
+    seterr(err, el, "MindRPC needs openssl and is only available on macOS and Linux builds; use the network remote%s", "");
+    return -1;
+#else
+    if (!valid_host(ip) || strchr(mak, '"') || strchr(mak, '\\')) { seterr(err, el, "bad address or key%s", ""); return -1; }
+    rpcconn c;
+    if (rpc_open(&c, ip, cert, err, el)) return -1;
+    char fields[256], rep[4096];
+    snprintf(fields, sizeof fields, "\"credential\":{\"type\":\"makCredential\",\"key\":\"%s\"}", mak);
+    if (rpc_send(&c, "bodyAuthenticate", fields) || rpc_read(&c, rep, sizeof rep, 8)) {
+        rpc_close(&c);
+        seterr(err, el, "no MindRPC answer from %s (is openssl installed? newer TiVos also want a client certificate: --cert file.pem)", ip);
+        return -1;
+    }
+    if (!strstr(rep, "\"success\"")) { rpc_close(&c); seterr(err, el, "the TiVo refused the Media Access Key (%s)", rep); return -1; }
+    for (int i = 0; i < n; i++) {
+        char k[128], ev[64];
+        snprintf(k, sizeof k, "%s", keys[i]);
+        for (char *p = k; *p; p++) *p = (char)tolower((unsigned char)*p);
+        if (!strncmp(k, "text:", 5)) {
+            for (const char *p = k + 5; *p; p++) {
+                snprintf(fields, sizeof fields, "\"event\":\"ascii\",\"value\":%d", (unsigned char)*p);
+                if (rpc_send(&c, "keyEventSend", fields) || rpc_read(&c, rep, sizeof rep, 5)) { rpc_close(&c); seterr(err, el, "MindRPC connection dropped%s", ""); return -1; }
+                SLEEP_MS(delay_ms);
+            }
+            continue;
+        }
+        if (!strncmp(k, "ch:", 3)) { /* type the digits, then enter */
+            for (const char *p = k + 3; *p; p++) if (isdigit((unsigned char)*p)) {
+                snprintf(fields, sizeof fields, "\"event\":\"num%c\"", *p);
+                if (rpc_send(&c, "keyEventSend", fields) || rpc_read(&c, rep, sizeof rep, 5)) { rpc_close(&c); seterr(err, el, "MindRPC connection dropped%s", ""); return -1; }
+                SLEEP_MS(delay_ms);
+            }
+            snprintf(fields, sizeof fields, "\"event\":\"enter\"");
+        } else if (strlen(k) == 1 && isdigit((unsigned char)k[0])) snprintf(fields, sizeof fields, "\"event\":\"num%c\"", k[0]);
+        else if (strlen(k) == 1 && isalpha((unsigned char)k[0])) snprintf(fields, sizeof fields, "\"event\":\"ascii\",\"value\":%d", (unsigned char)k[0]);
+        else if (rpc_event_name(k, ev, sizeof ev)) snprintf(fields, sizeof fields, "\"event\":\"%s\"", ev);
+        else { rpc_close(&c); seterr(err, el, "unknown key '%s'", keys[i]); return -1; }
+        if (rpc_send(&c, "keyEventSend", fields) || rpc_read(&c, rep, sizeof rep, 5)) { rpc_close(&c); seterr(err, el, "MindRPC connection dropped%s", ""); return -1; }
+        if (!strstr(rep, "\"success\"")) { rpc_close(&c); seterr(err, el, "the TiVo rejected the key: %s", rep); return -1; }
+        SLEEP_MS(delay_ms);
+    }
+    rpc_close(&c);
+    return 0;
+#endif
+}
+
+/* ----------------------------------------------------------------- Now Playing and downloads */
+static char *run_capture(const char *cmd, size_t *len)
+{
+    FILE *p = POPEN(cmd, "r");
+    if (!p) return NULL;
+    size_t cap = 65536, n = 0;
+    char *b = malloc(cap);
+    size_t r;
+    while (b && (r = fread(b + n, 1, cap - n - 1, p)) > 0) {
+        n += r;
+        if (n + 1 >= cap) { cap *= 2; b = realloc(b, cap); }
+    }
+    PCLOSE(p);
+    if (b) b[n] = 0;
+    if (len) *len = n;
+    return b;
+}
+static void xml_unesc(char *s)
+{
+    char *w = s;
+    while (*s) {
+        if (*s == '&') {
+            if (!strncmp(s, "&amp;", 5)) { *w++ = '&'; s += 5; }
+            else if (!strncmp(s, "&lt;", 4)) { *w++ = '<'; s += 4; }
+            else if (!strncmp(s, "&gt;", 4)) { *w++ = '>'; s += 4; }
+            else if (!strncmp(s, "&quot;", 6)) { *w++ = '"'; s += 6; }
+            else if (!strncmp(s, "&apos;", 6)) { *w++ = '\''; s += 6; }
+            else *w++ = *s++;
+        } else *w++ = *s++;
+    }
+    *w = 0;
+}
+/* text of <tag>...</tag> inside [from,to) */
+static int xml_tag(const char *from, const char *to, const char *tag, char *out, size_t on)
+{
+    char open[64], close[64];
+    snprintf(open, sizeof open, "<%s>", tag); snprintf(close, sizeof close, "</%s>", tag);
+    const char *a = strstr(from, open);
+    if (!a || a >= to) return -1;
+    a += strlen(open);
+    const char *b = strstr(a, close);
+    if (!b || b > to) return -1;
+    size_t l = (size_t)(b - a);
+    if (l >= on) l = on - 1;
+    memcpy(out, a, l); out[l] = 0;
+    xml_unesc(out);
+    return 0;
+}
+
+int tt_tivo_nowplaying(const char *ip, const char *mak, tt_np_item **out, int *n, char *err, size_t el)
+{
+    *out = NULL; *n = 0;
+    if (!valid_host(ip)) { seterr(err, el, "bad address %s", ip); return -1; }
+    char qm[400];
+    shq(mak, qm, sizeof qm);
+    int cap = 0, total = -1, offset = 0;
+    tt_np_item *v = NULL;
+    while (total < 0 || offset < total) {
+        char cmd[1200];
+        char url[300];
+        const char *scheme = getenv("TT_TIVO_SCHEME"); /* tests point this at a plain-HTTP fake */
+        snprintf(url, sizeof url, "%s://%s/TiVoConnect?Command=QueryContainer&Container=%%2FNowPlaying&Recurse=Yes&ItemCount=32&AnchorOffset=%d", scheme ? scheme : "https", ip, offset);
+        char qu[400]; shq(url, qu, sizeof qu);
+        char qa[460]; { char up[420]; snprintf(up, sizeof up, "tivo:%s", mak); shq(up, qa, sizeof qa); }
+        (void)qm;
+        snprintf(cmd, sizeof cmd, "curl -ksS -m 40 --digest -u %s %s", qa, qu);
+        size_t len;
+        char *xml = run_capture(cmd, &len);
+        if (!xml || !strstr(xml, "<TiVoContainer")) {
+            seterr(err, el, "no Now Playing list from %s (check the address, the Media Access Key and that curl is installed)", ip);
+            free(xml); free(v); return -1;
+        }
+        char tmp[64];
+        if (total < 0) { total = !xml_tag(xml, xml + len, "TotalItems", tmp, sizeof tmp) ? atoi(tmp) : 0; }
+        const char *p = xml;
+        int got = 0;
+        while ((p = strstr(p, "<Item>"))) {
+            const char *e = strstr(p, "</Item>");
+            if (!e) break;
+            got++;
+            if (*n == cap) { cap = cap ? cap * 2 : 64; v = realloc(v, (size_t)cap * sizeof *v); }
+            tt_np_item *it = &v[*n];
+            memset(it, 0, sizeof *it);
+            char t[512];
+            xml_tag(p, e, "Title", it->title, sizeof it->title);
+            xml_tag(p, e, "EpisodeTitle", it->episode, sizeof it->episode);
+            if (!xml_tag(p, e, "SourceSize", t, sizeof t)) it->size = strtoull(t, NULL, 10);
+            if (!xml_tag(p, e, "Duration", t, sizeof t)) it->secs = (uint32_t)(strtoull(t, NULL, 10) / 1000);
+            if (!xml_tag(p, e, "CaptureDate", t, sizeof t)) { time_t ts = (time_t)strtoul(t, NULL, 16); struct tm *tmv = localtime(&ts); if (tmv) strftime(it->date, sizeof it->date, "%Y-%m-%d %H:%M", tmv); }
+            if (!xml_tag(p, e, "ContentType", t, sizeof t) && strstr(t, "x-tivo-container")) it->folder = 1;
+            const char *lk = strstr(p, "<Content>");
+            if (lk && lk < e) xml_tag(lk, e, "Url", it->url, sizeof it->url);
+            if (!xml_tag(p, e, "InProgress", t, sizeof t) && !strcasecmp(t, "Yes")) it->in_progress = 1;
+            if (!xml_tag(p, e, "CopyProtected", t, sizeof t) && !strcasecmp(t, "Yes")) it->protected_ = 1;
+            if (!it->folder) (*n)++;
+            p = e + 7;
+        }
+        free(xml);
+        if (!got) break;
+        offset += got;
+    }
+    *out = v;
+    return 0;
+}
+
+int tt_tivo_download(const char *ip, const char *mak, const char *url, const char *out, int ts, char *err, size_t el)
+{
+    if (!valid_host(ip) || strncmp(url, "http", 4)) { seterr(err, el, "bad address or url%s", ""); return -1; }
+    char full[1200];
+    snprintf(full, sizeof full, "%s%s", url, ts && !strstr(url, "Format=") ? "&Format=video/x-tivo-mpeg-ts" : "");
+    char tmpjar[600];
+    snprintf(tmpjar, sizeof tmpjar, "%s.cookies", out);
+    char qu[1300], qo[700], qj[700], qa[460], up[420], cmd[3400];
+    shq(full, qu, sizeof qu); shq(out, qo, sizeof qo); shq(tmpjar, qj, sizeof qj);
+    snprintf(up, sizeof up, "tivo:%s", mak); shq(up, qa, sizeof qa);
+    snprintf(cmd, sizeof cmd, "curl -ksSfL --digest -u %s -c %s -b %s --progress-bar -o %s %s", qa, qj, qj, qo, qu);
+    int r = system(cmd);
+    remove(tmpjar);
+    if (r) { seterr(err, el, "download failed (the TiVo may refuse copy-protected shows or be busy)%s", ""); return -1; }
+    return 0;
+}
+
+/* ---------------------------------------------------------------------- HMO server */
+typedef struct {
+    char root[1024], name[64];
+    int port;
+    volatile int *stop;
+    char uuid[48], host[64];
+} hmo;
+#ifdef _WIN32
+#define THREAD_RET DWORD WINAPI
+#else
+#define THREAD_RET void *
+#endif
+
+static void hmo_beacon_packet(const hmo *h, char *o, size_t n)
+{
+    snprintf(o, n, "tivoconnect=1\nmethod=broadcast\nidentity={%s}\nmachine=%s\nplatform=pc/tivotool\nservices=TiVoMediaServer:%d/http\nswversion=%s\n", h->uuid, h->name, h->port, TT_VERSION);
+}
+static void send_beacon(const hmo *h)
+{
+    sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == INVALID_SOCKET) return;
+    int on = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&on, sizeof on);
+    struct sockaddr_in to = {0};
+    to.sin_family = AF_INET; to.sin_port = htons(2190); to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    char p[512];
+    hmo_beacon_packet(h, p, sizeof p);
+    sendto(s, p, (int)strlen(p), 0, (struct sockaddr *)&to, sizeof to);
+    CLOSESOCK(s);
+}
+static THREAD_RET beacon_thread(void *a)
+{
+    hmo *h = a;
+    while (!*h->stop) {
+        send_beacon(h);
+        for (int i = 0; i < 100 && !*h->stop; i++) SLEEP_MS(100);
+    }
+    return 0;
+}
+
+static int h_send(sock_t s, const void *b, size_t n)
+{
+    const char *p = b;
+    while (n) { int r = (int)send(s, p, (int)n, 0); if (r <= 0) return -1; p += r; n -= (size_t)r; }
+    return 0;
+}
+static void urldec(char *s)
+{
+    char *w = s;
+    while (*s) {
+        if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) { char h[3] = {s[1], s[2], 0}; *w++ = (char)strtol(h, NULL, 16); s += 3; }
+        else if (*s == '+') { *w++ = ' '; s++; }
+        else *w++ = *s++;
+    }
+    *w = 0;
+}
+static void urlenc(const char *s, char *o, size_t n)
+{
+    size_t k = 0;
+    for (; *s && k + 4 < n; s++) {
+        if (isalnum((unsigned char)*s) || strchr("-_.~/", *s)) o[k++] = *s;
+        else k += (size_t)snprintf(o + k, n - k, "%%%02X", (unsigned char)*s);
+    }
+    o[k] = 0;
+}
+static void xml_esc(const char *s, char *o, size_t n)
+{
+    size_t k = 0;
+    for (; *s && k + 7 < n; s++) {
+        if (*s == '&') { memcpy(o + k, "&amp;", 5); k += 5; }
+        else if (*s == '<') { memcpy(o + k, "&lt;", 4); k += 4; }
+        else if (*s == '>') { memcpy(o + k, "&gt;", 4); k += 4; }
+        else o[k++] = *s;
+    }
+    o[k] = 0;
+}
+static int path_ok(const char *rel)
+{
+    if (strstr(rel, "..") || strchr(rel, '\\') || strchr(rel, ':')) return 0;
+    return 1;
+}
+static int is_video(const char *n)
+{
+    const char *d = strrchr(n, '.');
+    if (!d) return 0;
+    static const char *ext[] = {".mpg", ".mpeg", ".ts", ".vob", ".tivo", ".m2ts", ".mp4"};
+    for (size_t i = 0; i < sizeof ext / sizeof *ext; i++) if (!strcasecmp(d, ext[i])) return 1;
+    return 0;
+}
+static const char *qparam(const char *q, const char *key, char *out, size_t on)
+{
+    size_t kl = strlen(key);
+    for (const char *p = q; p && *p;) {
+        if (!strncmp(p, key, kl) && p[kl] == '=') {
+            const char *v = p + kl + 1; size_t l = strcspn(v, "&");
+            snprintf(out, on, "%.*s", (int)(l < on - 1 ? l : on - 1), v);
+            urldec(out);
+            return out;
+        }
+        p = strchr(p, '&'); if (p) p++;
+    }
+    return NULL;
+}
+
+typedef struct { char name[256]; int dir; uint64_t size; time_t mtime; } hent;
+static int hent_cmp(const void *a, const void *b)
+{
+    const hent *x = a, *y = b;
+    if (x->dir != y->dir) return y->dir - x->dir;
+    return strcasecmp(x->name, y->name);
+}
+static int list_dir(const char *path, hent **out, int *n)
+{
+    *out = NULL; *n = 0;
+#ifdef _WIN32
+    char pat[1100]; snprintf(pat, sizeof pat, "%s\\*", path);
+    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    int cap = 0;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        int dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (!dir && !is_video(fd.cFileName)) continue;
+        if (*n == cap) { cap = cap ? cap * 2 : 64; *out = realloc(*out, (size_t)cap * sizeof **out); }
+        hent *e = &(*out)[(*n)++];
+        snprintf(e->name, sizeof e->name, "%s", fd.cFileName); e->dir = dir;
+        e->size = ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow; e->mtime = (time_t)((((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime) / 10000000ULL) - 11644473600ULL);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    struct dirent *de; int cap = 0;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        char full[2200]; struct stat st;
+        snprintf(full, sizeof full, "%s/%s", path, de->d_name);
+        if (stat(full, &st)) continue;
+        int dir = S_ISDIR(st.st_mode);
+        if (!dir && !is_video(de->d_name)) continue;
+        if (*n == cap) { cap = cap ? cap * 2 : 64; *out = realloc(*out, (size_t)cap * sizeof **out); }
+        hent *e = &(*out)[(*n)++];
+        snprintf(e->name, sizeof e->name, "%s", de->d_name); e->dir = dir; e->size = (uint64_t)st.st_size; e->mtime = st.st_mtime;
+    }
+    closedir(d);
+#endif
+    if (*n) qsort(*out, (size_t)*n, sizeof **out, hent_cmp);
+    return 0;
+}
+
+static void hmo_container(hmo *h, sock_t c, const char *container, const char *q, const char *hostport)
+{
+    char rel[1024] = "", tmp[64];
+    snprintf(rel, sizeof rel, "%s", container);
+    if (!path_ok(rel)) { h_send(c, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 66); return; }
+    while (rel[0] == '/') memmove(rel, rel + 1, strlen(rel));
+    char full[2200];
+    snprintf(full, sizeof full, "%s%s%s", h->root, rel[0] ? "/" : "", rel);
+    hent *ents; int n;
+    if (list_dir(full, &ents, &n)) { h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64); return; }
+    int start = qparam(q, "AnchorOffset", tmp, sizeof tmp) ? atoi(tmp) : 0, count = qparam(q, "ItemCount", tmp, sizeof tmp) ? atoi(tmp) : 50;
+    if (start < 0) start = 0;
+    if (count <= 0 || count > 500) count = 50;
+    if (start > n) start = n;
+    int end = start + count > n ? n : start + count;
+    size_t cap = 4096 + (size_t)(end - start) * 1800;
+    char *x = malloc(cap); size_t o = 0;
+    char title[300]; xml_esc(rel[0] ? rel : h->name, title, sizeof title);
+    o += (size_t)snprintf(x + o, cap - o,
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TiVoContainer><Details><Title>%s</Title><ContentType>x-tivo-container/folder</ContentType>"
+        "<SourceFormat>x-tivo-container/folder</SourceFormat><TotalItems>%d</TotalItems></Details><ItemStart>%d</ItemStart><ItemCount>%d</ItemCount>\n", title, n, start, end - start);
+    for (int i = start; i < end; i++) {
+        char nm[600], enc[1400], sub[1100], t[400];
+        snprintf(sub, sizeof sub, "%s%s%s", rel, rel[0] ? "/" : "", ents[i].name);
+        urlenc(sub, enc, sizeof enc);
+        char base[300]; snprintf(base, sizeof base, "%s", ents[i].name);
+        if (!ents[i].dir) { char *d = strrchr(base, '.'); if (d) *d = 0; }
+        xml_esc(base, nm, sizeof nm);
+        if (ents[i].dir) {
+            o += (size_t)snprintf(x + o, cap - o,
+                "<Item><Details><Title>%s</Title><ContentType>x-tivo-container/folder</ContentType><SourceFormat>x-tivo-container/folder</SourceFormat></Details>"
+                "<Links><Content><Url>/TiVoConnect?Command=QueryContainer&amp;Container=/%s</Url><ContentType>x-tivo-container/folder</ContentType></Content></Links></Item>\n", nm, enc);
+        } else {
+            snprintf(t, sizeof t, "%lx", (unsigned long)ents[i].mtime);
+            o += (size_t)snprintf(x + o, cap - o,
+                "<Item><Details><Title>%s</Title><ContentType>video/x-tivo-mpeg</ContentType><SourceFormat>video/mpeg</SourceFormat><SourceSize>%llu</SourceSize>"
+                "<CaptureDate>0x%s</CaptureDate></Details><Links><Content><ContentType>video/x-tivo-mpeg</ContentType><Url>http://%s/files/%s</Url></Content></Links></Item>\n",
+                nm, (unsigned long long)ents[i].size, t, hostport, enc);
+        }
+    }
+    o += (size_t)snprintf(x + o, cap - o, "</TiVoContainer>");
+    char hd[256];
+    int hl = snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", o);
+    h_send(c, hd, (size_t)hl); h_send(c, x, o);
+    free(x); free(ents);
+}
+
+static void hmo_file(hmo *h, sock_t c, const char *rel, const char *range)
+{
+    if (!path_ok(rel)) { h_send(c, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 66); return; }
+    char full[2200];
+    snprintf(full, sizeof full, "%s/%s", h->root, rel);
+    FILE *f = fopen(full, "rb");
+    if (!f || !is_video(rel)) { if (f) fclose(f); h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64); return; }
+    fseek(f, 0, SEEK_END);
+    long long size = ftell(f), from = 0, to = size - 1;
+    if (range && !strncmp(range, "bytes=", 6)) {
+        from = atoll(range + 6);
+        const char *d = strchr(range, '-');
+        if (d && d[1]) to = atoll(d + 1);
+        if (from < 0 || from >= size) { fclose(f); h_send(c, "HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 76); return; }
+        if (to >= size) to = size - 1;
+    }
+    char hd[400];
+    int hl = range ? snprintf(hd, sizeof hd, "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-tivo-mpeg\r\nContent-Range: bytes %lld-%lld/%lld\r\nContent-Length: %lld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", from, to, size, to - from + 1)
+                   : snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: video/x-tivo-mpeg\r\nContent-Length: %lld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", size);
+    h_send(c, hd, (size_t)hl);
+    fseek(f, (long)from, SEEK_SET);
+    char *buf = malloc(1 << 20);
+    long long left = to - from + 1;
+    while (left > 0 && !*h->stop) {
+        size_t r = fread(buf, 1, left < (1 << 20) ? (size_t)left : (1 << 20), f);
+        if (r == 0 || h_send(c, buf, r)) break;
+        left -= (long long)r;
+    }
+    free(buf); fclose(f);
+}
+
+typedef struct { hmo *h; sock_t c; char peer[64]; } hconn;
+static THREAD_RET conn_thread(void *a)
+{
+    hconn *k = a; hmo *h = k->h; sock_t c = k->c;
+    char req[4096]; int n = 0;
+    struct timeval tv = {15, 0};
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
+    while (n < (int)sizeof req - 1) {
+        int r = (int)recv(c, req + n, (int)sizeof req - 1 - n, 0);
+        if (r <= 0) break;
+        n += r; req[n] = 0;
+        if (strstr(req, "\r\n\r\n")) break;
+    }
+    req[n] = 0;
+    char path[2000] = "";
+    if (sscanf(req, "GET %1999s", path) != 1 && sscanf(req, "HEAD %1999s", path) != 1) { h_send(c, "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 77); goto done; }
+    char hostport[128] = "";
+    const char *hp = strcasestr(req, "\r\nHost:");
+    if (hp) { hp += 7; while (*hp == ' ') hp++; snprintf(hostport, sizeof hostport, "%.*s", (int)strcspn(hp, "\r\n"), hp); }
+    else snprintf(hostport, sizeof hostport, "%s:%d", h->host, h->port);
+    const char *rg = strcasestr(req, "\r\nRange:");
+    char range[64] = "";
+    if (rg) { rg += 8; while (*rg == ' ') rg++; snprintf(range, sizeof range, "%.*s", (int)strcspn(rg, "\r\n"), rg); }
+    if (!strncmp(path, "/TiVoConnect?", 13)) {
+        const char *q = path + 13;
+        char cmd[64] = "", cont[1024] = "/";
+        qparam(q, "Command", cmd, sizeof cmd);
+        qparam(q, "Container", cont, sizeof cont);
+        if (!strcmp(cmd, "QueryServer")) {
+            char x[800];
+            int l = snprintf(x, sizeof x, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TiVoServer><Version>1.6</Version><InternalName>%s</InternalName><InternalVersion>%s</InternalVersion>"
+                                          "<Organization>quatric</Organization><Comment>TiVoTool</Comment></TiVoServer>", h->name, TT_VERSION);
+            char hd[200]; int hl = snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", l);
+            h_send(c, hd, (size_t)hl); h_send(c, x, (size_t)l);
+        } else if (!strcmp(cmd, "QueryFormats")) {
+            const char *x = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TiVoFormats><Format><ContentType>video/x-tivo-mpeg</ContentType><Description/></Format></TiVoFormats>";
+            char hd[200]; int hl = snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", strlen(x));
+            h_send(c, hd, (size_t)hl); h_send(c, x, strlen(x));
+        } else if (!strcmp(cmd, "QueryContainer")) hmo_container(h, c, cont, q, hostport);
+        else h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64);
+    } else if (!strncmp(path, "/files/", 7)) {
+        char rel[2000]; snprintf(rel, sizeof rel, "%s", path + 7);
+        char *qm = strchr(rel, '?'); if (qm) *qm = 0;
+        urldec(rel);
+        hmo_file(h, c, rel, range[0] ? range : NULL);
+    } else h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64);
+done:
+    CLOSESOCK(c);
+    free(k);
+    return 0;
+}
+
+static void local_ip(char *o, size_t n)
+{
+    snprintf(o, n, "127.0.0.1");
+    sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == INVALID_SOCKET) return;
+    struct sockaddr_in a = {0}, me; socklen_t ml = sizeof me;
+    a.sin_family = AF_INET; a.sin_port = htons(9); inet_pton(AF_INET, "192.0.2.1", &a.sin_addr);
+    if (!connect(s, (struct sockaddr *)&a, sizeof a) && !getsockname(s, (struct sockaddr *)&me, &ml)) inet_ntop(AF_INET, &me.sin_addr, o, (socklen_t)n);
+    CLOSESOCK(s);
+}
+
+int tt_hmo_serve(const char *dir, int port, const char *name, volatile int *stop, char *err, size_t el)
+{
+    net_init();
+    hmo *h = calloc(1, sizeof *h);
+    snprintf(h->root, sizeof h->root, "%s", dir);
+    size_t l = strlen(h->root);
+    while (l > 1 && (h->root[l - 1] == '/' || h->root[l - 1] == '\\')) h->root[--l] = 0;
+    snprintf(h->name, sizeof h->name, "%s", name && *name ? name : "TiVoTool");
+    h->port = port; h->stop = stop;
+    uint8_t r[16];
+    tt_random(r, sizeof r);
+    snprintf(h->uuid, sizeof h->uuid, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+    local_ip(h->host, sizeof h->host);
+    sock_t ls = socket(AF_INET, SOCK_STREAM, 0);
+    int on = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof on);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_ANY); a.sin_port = htons((uint16_t)port);
+    if (ls == INVALID_SOCKET || bind(ls, (struct sockaddr *)&a, sizeof a) || listen(ls, 16)) { seterr(err, el, "cannot listen on port %s", "(in use?)"); free(h); return -1; }
+#ifdef _WIN32
+    CreateThread(NULL, 0, beacon_thread, h, 0, NULL);
+#else
+    pthread_t bt; pthread_create(&bt, NULL, beacon_thread, h); pthread_detach(bt);
+#endif
+    fprintf(stderr, "HMO: sharing %s as \"%s\" on %s:%d, announcing on UDP 2190 (look under Now Playing > Music, Photos & More on the TiVo)\n", h->root, h->name, h->host, port);
+    while (!*stop) {
+        fd_set fs; FD_ZERO(&fs); FD_SET(ls, &fs);
+        struct timeval tv = {0, 300000};
+        if (select((int)ls + 1, &fs, NULL, NULL, &tv) <= 0) continue;
+        sock_t c = accept(ls, NULL, NULL);
+        if (c == INVALID_SOCKET) continue;
+        hconn *k = calloc(1, sizeof *k); k->h = h; k->c = c;
+#ifdef _WIN32
+        CreateThread(NULL, 0, conn_thread, k, 0, NULL);
+#else
+        pthread_t t; pthread_create(&t, NULL, conn_thread, k); pthread_detach(t);
+#endif
+    }
+    CLOSESOCK(ls);
+    SLEEP_MS(400);
+    return 0;
+}

@@ -55,4 +55,35 @@ $TT decrypt $T/x.TiVo $T/x.mpg --mak 1234567890 >/dev/null 2>&1 || fail "decrypt
 cmp $T/x.mpg $T/x.plain.mpg || fail "decrypt output differs"
 $TT decrypt $T/x.TiVo $T/bad.mpg --mak 0000000000 >/dev/null 2>&1 && fail "wrong MAK accepted"
 ok "decrypt round trip (synthetic program stream) and wrong-MAK rejection"
+
+# ---- network: remote control, Now Playing + pull + decrypt, MindRPC, HMO server (fake TiVo, needs python3 and curl)
+if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    N=$T/net; mkdir -p $N/share/sub
+    export TT_TIVO_REMOTE_PORT=31998 TT_TIVO_SCHEME=http TT_FAKE_LOG=$N/rpc.log FAKE_TIVO=$T/x.TiVo
+    python3 tests/fake/tivo_fake.py $N/fake.log 31998 18081 >/dev/null 2>&1 &
+    FAKEPID=$!
+    sleep 1
+    $TT tivo remote 127.0.0.1 tivo guide ch:502 text:ab --delay 10 || fail "network remote"
+    grep -q "SETCH 502" $N/fake.log && grep -q "KEYBOARD B" $N/fake.log || fail "network remote keys not received"
+    ok "network remote (IRCODE, SETCH, KEYBOARD)"
+    TT_OPENSSL=$PWD/tests/fake/openssl $TT tivo remote 127.0.0.1 --rpc --mak 1234567890 pause ch:12 a --delay 10 || fail "MindRPC"
+    grep -q '"event":"num1"' $N/rpc.log && grep -q '"event":"ascii","value":97' $N/rpc.log || fail "MindRPC keys not framed"
+    TT_OPENSSL=$PWD/tests/fake/openssl $TT tivo remote 127.0.0.1 --rpc --mak WRONGKEY pause >/dev/null 2>&1 && fail "wrong MAK accepted over MindRPC"
+    ok "MindRPC keys over the MRPC/2 framing, wrong key refused"
+    $TT tivo nowplaying 127.0.0.1:18081 --mak 1234567890 | grep -q "Dora & Friends - Ice Cream" || fail "now playing list"
+    $TT tivo pull 127.0.0.1:18081 dora $N/dora.TiVo --mak 1234567890 --decrypt $N/dora.mpg >/dev/null 2>&1 || fail "pull + decrypt"
+    cmp $N/dora.mpg $T/x.plain.mpg || fail "pulled recording decrypted differently"
+    ok "Now Playing list, recording download and decrypt chain"
+    kill $FAKEPID 2>/dev/null
+    head -c 300000 /dev/zero > $N/share/a.mpg; head -c 100 /dev/zero > $N/share/sub/b.ts
+    $TT tivo hmo $N/share --port 17289 --name T >/dev/null 2>&1 &
+    HMOPID=$!
+    sleep 1
+    curl -s "http://127.0.0.1:17289/TiVoConnect?Command=QueryContainer&Container=/" | grep -q "<Title>a</Title>" || fail "HMO container"
+    curl -s -o $N/got.mpg "http://127.0.0.1:17289/files/a.mpg" && cmp $N/got.mpg $N/share/a.mpg || fail "HMO file"
+    [ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:17289/files/..%2Fx')" = 400 ] || fail "HMO path traversal not refused"
+    kill -INT $HMOPID 2>/dev/null; wait $HMOPID 2>/dev/null
+    ok "HMO server: container XML, file transfer, traversal refused"
+    unset TT_TIVO_REMOTE_PORT TT_TIVO_SCHEME TT_FAKE_LOG FAKE_TIVO
+fi
 echo "all tests passed"

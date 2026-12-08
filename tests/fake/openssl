@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Fake `openssl s_client`: speaks the TiVo MindRPC framing and answers success to everything but a wrong MAK."""
+import sys, os
+log = os.environ["TT_FAKE_LOG"]
+inp = sys.stdin.buffer
+def reply(body):
+    hdr = b"Type: response\r\nRpcId: 1\r\n"
+    sys.stdout.buffer.write(b"MRPC/2 %d %d\r\n" % (len(hdr) + 2, len(body)) + hdr + b"\r\n" + body)
+    sys.stdout.buffer.flush()
+while True:
+    line = inp.readline()
+    if not line: break
+    parts = line.split()
+    if len(parts) < 3 or parts[0] != b"MRPC/2": continue
+    hl, bl = int(parts[1]), int(parts[2])
+    data = inp.read(hl + bl)
+    body = data[hl:]
+    open(log, "ab").write(body)
+    if b"bodyAuthenticate" in body and b"WRONGKEY" in body: reply(b'{"type":"error","text":"bad key"}\n')
+    else: reply(b'{"type":"success"}\n')

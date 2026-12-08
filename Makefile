@@ -23,7 +23,7 @@ ifeq ($(FUSE),1)
   endif
 endif
 
-CORE = tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx
+CORE = tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet
 COREOBJ = $(CORE:%=$(BUILD)/%.o)
 
 all: $(BUILD)/tivotool

@@ -203,6 +203,16 @@ void tt_fmt_size(uint64_t n, char *out, size_t sz);
 /* Discord Rich Presence + webhook (best effort, never fatal) */
 void tt_discord_presence(const char *state, const char *details);
 int tt_discord_webhook(const char *message);
+/* TiVo network: discovery, remote control, Now Playing, downloads, HMO server (tt_tivonet.c) */
+typedef struct { char name[64], ip[48], platform[48], tsn[24]; int port; } tt_tivo;
+typedef struct { char title[160], episode[160], url[512], date[24]; uint64_t size; uint32_t secs; int folder, in_progress, protected_; } tt_np_item;
+int tt_tivo_discover(tt_tivo *out, int max, int ms);
+const char *tt_tivo_key_list(void);
+int tt_tivo_remote_legacy(const char *ip, const char *const *keys, int n, int delay_ms, char *err, size_t el);
+int tt_tivo_remote_rpc(const char *ip, const char *mak, const char *cert, const char *const *keys, int n, int delay_ms, char *err, size_t el);
+int tt_tivo_nowplaying(const char *ip, const char *mak, tt_np_item **out, int *n, char *err, size_t el);
+int tt_tivo_download(const char *ip, const char *mak, const char *url, const char *out, int ts, char *err, size_t el);
+int tt_hmo_serve(const char *dir, int port, const char *name, volatile int *stop, char *err, size_t el);
 /* mobipeg (quatric/mobipeg) fetch for .ty viewing: returns 0 and the path of the binary */
 int tt_mobipeg_get(char *path, size_t n, char *err, size_t el);
 /* download if needed, then open file in mobipeg */
