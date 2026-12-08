@@ -25,6 +25,8 @@ build/tivotool backup /dev/rdisk4 backup.tbk
 
 ## Status
 
+`tivotool verify` checks volume header and zone map checksums on both 32-bit and 64-bit MFS (confirmed on real Series 1/2/3, TiVo HD and Roamio images). The Windows GUI starts and stays up under Wine; its window was not inspected.
+
 The Windows command-line core was run under Wine against real images (listing, extraction byte-identical to the macOS build, checksums). The FUSE driver compiles against macFUSE (`make FUSE=1`) but mounting could not be tested here because the macFUSE system extension was not enabled.
 
 Recording titles are read from the MFS database objects (Recording, Showing, Program) and shown in `@streams` as `Title - Episode [id].ty`; `tivotool titles <image>` lists them. Verified on real Series 1, Series 2 and DirecTV images; not confirmed on 64-bit (Roamio) volumes.

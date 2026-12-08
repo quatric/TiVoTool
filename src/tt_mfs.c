@@ -770,16 +770,19 @@ static int vol_write(tt_mfs *m, uint64_t sec, const void *buf, size_t nsec)
 /* Check the volume header and every zone map checksum. Returns the number of bad ones, -1 if unsupported. */
 int tt_mfs_verify(tt_mfs *m, char *msg, size_t n)
 {
-    int bad = 0;
-    if (m->is64) { snprintf(msg, n, "checksums are only checked on 32-bit volumes"); return -1; }
-    if (!crc_ok(m->hdr, VH32_SIZE, 8, m->lsb)) { bad++; snprintf(msg, n, "volume header checksum mismatch"); }
-    uint64_t sec = g32(m->hdr + 0xc4, m->lsb), len = g32(m->hdr + 0xcc, m->lsb);
+    int bad = 0, le = m->lsb;
+    size_t vh = m->is64 ? 280 : VH32_SIZE, zoff = m->is64 ? 96 : 40;
+    if (!crc_ok(m->hdr, vh, 8, le)) { bad++; snprintf(msg, n, "volume header checksum mismatch"); }
+    uint64_t sec, len;
+    if (m->is64) { sec = g64(m->hdr + 0xd0, le); len = g64(m->hdr + 0xe0, le); }
+    else { sec = g32(m->hdr + 0xc4, le); len = g32(m->hdr + 0xcc, le); }
     int idx = 0;
     while (sec && len && len < 4096 && idx < 256) {
         uint8_t *z = malloc((size_t)len * 512);
         if (vol_read(m, sec, z, (size_t)len)) { free(z); snprintf(msg, n, "zone map %d unreadable", idx); return bad + 1; }
-        if (!crc_ok(z, (size_t)len * 512, 40, m->lsb)) { bad++; snprintf(msg, n, "zone map %d checksum mismatch", idx); }
-        sec = g32(z + 12, m->lsb); len = g32(z + 20, m->lsb);
+        if (!crc_ok(z, (size_t)len * 512, zoff, le)) { bad++; snprintf(msg, n, "zone map %d checksum mismatch", idx); }
+        if (m->is64) { sec = g64(z + 16, le); len = g32(z + 72, le); }
+        else { sec = g32(z + 12, le); len = g32(z + 20, le); }
         free(z); idx++;
     }
     if (!bad) snprintf(msg, n, "volume header and %d zone map checksums are correct", idx);
