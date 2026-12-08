@@ -82,7 +82,7 @@ int tt_mobipeg_get(char *path, size_t n, char *err, size_t el)
     snprintf(cmd, sizeof cmd, "curl -fsSL -m 20 -H 'Accept: application/vnd.github+json' https://api.github.com/repos/quatric/mobipeg/releases/latest");
     if (!capture(cmd, buf, sizeof buf)) {
         char *t = strstr(buf, "\"tag_name\"");
-        if (t && (t = strchr(t + 10, '"')) && (t = strchr(t + 1, '"'))) {
+        if (t && (t = strchr(t + 10, '"'))) {
             t++;
             snprintf(tag, sizeof tag, "%.*s", (int)strcspn(t, "\""), t);
         }
