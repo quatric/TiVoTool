@@ -514,7 +514,7 @@ const char *tt_mfs_volumes(tt_mfs *m) { return m->names; }
  * A db inode holds an 8 byte header (u32, u32 length) and then sub-objects: u16 length, u16 length,
  * u16 type, u16 flags, u16, u16, u32 id, followed by attributes (u8 valuetype<<5, u8 id, u16 length
  * including these 4 bytes, data padded to 4). Type ids and attribute ids come from the MFS schema
- * (jmfs res/schema.txt): Recording 14, Showing 7, Program 3, RecordingPart 39. */
+ * (jmfs schema): Recording 14, Showing 7, Program 3, RecordingPart 39. */
 enum { OT_PROGRAM = 3, OT_SHOWING = 7, OT_RECORDING = 14, OT_PART = 39 };
 
 static const uint8_t *attr_find(const uint8_t *a, const uint8_t *end, int id, int le, size_t *len)
@@ -620,7 +620,7 @@ int tt_mfs_recording_title(tt_mfs *m, uint32_t stream_fsid, char *title, size_t 
     if (m->hk || !n) return -1;
     if (!m->ri) {
         m->ri = calloc(1, sizeof *m->ri);
-        /* recordings are listed under /Recording/*: index just those, a full inode scan is far slower */
+        /* recordings are listed under /Recording/...: index just those, a full inode scan is far slower */
         static const char *dirs[] = {"/Recording/Active", "/Recording/Complete", "/Recording/NowShowing", "/Recording/InProgress", "/Recording/ByUser"};
         for (size_t k = 0; k < sizeof dirs / sizeof *dirs; k++) {
             uint32_t df = tt_mfs_resolve(m, dirs[k]);
