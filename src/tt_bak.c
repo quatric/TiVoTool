@@ -349,6 +349,7 @@ static int open_live(tt_bak *b, tt_src *f, const uint8_t *h, char *err, size_t e
     tt_disk *d = calloc(1, sizeof *d);
     d->src = swab ? tt_src_swab(ds) : ds; d->parts = tp; d->nparts = slots; d->sectors = cur;
     d->swab = swab;
+    if (!swab) b->flags |= BF_NOBSWAP; /* tt_bak_swapped() reads this */
     snprintf(d->fmt, sizeof d->fmt, "mfslive");
     b->disk = d;
     char model[33] = "", soft[33] = "";

@@ -177,7 +177,7 @@ tt_image *tt_image_open(const char *path, const char *cache, char *err, size_t e
 void tt_image_close(tt_image *i);
 
 /* ------------------------------------------------------------ imaging */
-typedef enum { TT_OUT_RAW, TT_OUT_VHD, TT_OUT_BAK, TT_OUT_TBK } tt_outfmt;
+typedef enum { TT_OUT_RAW, TT_OUT_VHD, TT_OUT_BAK, TT_OUT_TBK, TT_OUT_LIVE } tt_outfmt;
 typedef struct {
     tt_outfmt fmt;
     int swab_out;        /* write byte-swapped output: 1 yes, 0 no, -1 follow the source */

@@ -39,7 +39,7 @@ static void usage(void)
         "  ls <image> [path]                 list files (paths start with /MFS or /<n>-<partition>)\n"
         "  cat <image> <path>                write a file to stdout\n"
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
-        "  backup <disk> <out> [-f raw|vhd|tbk] [--swab|--no-swab]\n"
+        "  backup <disk> <out> [-f raw|vhd|tbk|live] [--swab|--no-swab]\n"
         "                                    image a drive (device, raw, vhd, zip) to .img/.vhd/.tbk/.bak\n"
         "  restore <in> <disk> [--yes] [--swab|--no-swab]\n"
         "                                    write an image or .tbk/.bak onto a drive or file\n"
@@ -228,7 +228,7 @@ static int copy_opts(int argc, char **argv, int first, tt_copy_opts *o)
         else if (!strcmp(argv[i], "--yes")) o->force = 1;
         else if (!strcmp(argv[i], "-f") && i + 1 < argc) {
             i++;
-            o->fmt = !strcmp(argv[i], "vhd") ? TT_OUT_VHD : !strcmp(argv[i], "tbk") ? TT_OUT_TBK : !strcmp(argv[i], "bak") ? TT_OUT_BAK : TT_OUT_RAW;
+            o->fmt = !strcmp(argv[i], "vhd") ? TT_OUT_VHD : !strcmp(argv[i], "tbk") ? TT_OUT_TBK : !strcmp(argv[i], "live") ? TT_OUT_LIVE : !strcmp(argv[i], "bak") ? TT_OUT_BAK : TT_OUT_RAW;
         } else if (!strcmp(argv[i], "-z") && i + 1 < argc) o->level = atoi(argv[++i]);
         else { fprintf(stderr, "tivotool: unknown option %s\n", argv[i]); return -1; }
     }

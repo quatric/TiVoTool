@@ -41,7 +41,9 @@ The Windows command-line core was run under Wine against real images (listing, e
 
 Recording titles are read from the MFS database objects (Recording, Showing, Program) and shown in `@streams` as `Title - Episode [id].ty`; `tivotool titles <image>` lists them. Verified on real Series 1, Series 2 and DirecTV images; not confirmed on 64-bit (Roamio) volumes.
 
-`mfsadd` / `mfsexpand` (32-bit MFS: Series 1 to TiVo HD) default to a dry run; `--apply` writes. The checksum code is verified against real volumes (`tivotool verify`), and an expanded copy of a real Sony image re-verifies and re-opens, but this has not been tried on a physical TiVo drive: work on an image or a backup first. 64-bit (Roamio-class) volumes are refused.
+`mfsadd` / `mfsexpand` default to a dry run; `--apply` writes. 32-bit (Series 1 to TiVo HD) and 64-bit (Roamio-class) MFS are both supported. The checksum code is verified against real volumes (`tivotool verify`), and the zone-map builder reproduces the layout of every real zone map (`verify --zones`: 0 differences on real Series 1/2/3, TiVo HD and Roamio images). An expanded copy of a real Sony image, and of the Roamio image (7 zone maps, all checksums valid, media region grew, tree still lists), re-verify and re-open. None of this has been tried on a physical TiVo drive or booted in a TiVo: work on an image or a backup first.
+
+`backup -f live` writes the MFS Live format (WinMFS/DvrBARS `MFSLIVEV002`): boot-set partitions and MFS application partitions as zlib streams plus the small system streams (fsid up to 3000; no recordings). Written from the layout of 13 real backups; for 12 of them restoring our backup gives a raw image identical to restoring the original (the UK Series 1 one lacks a partition). Two header statistics at 0x70 and 0x84 are not understood and are written as 0, and WinMFS itself was not available to confirm it accepts the file. Restoring a non-byte-swapped Live backup (Series 2 and later) used to produce a byte-swapped image; that is fixed.
 
 Verified on real TiVo backups from the MarioCube restore-image library (MFS Live `.tbk` files from a Series 1, Series 2 and TiVo HD): the MFS tree, `@streams` recordings (real `.ty` data) and the ext root all browse and extract, and a backup converts to a raw image.
 
@@ -49,7 +51,7 @@ Reading and imaging are tested against synthetic disks built by `tests/mkimage.c
 and Roamio-era images should be verified against your own drives before you rely on them for recovery.
 `tivotool decrypt in.TiVo out.mpg --mak KEY` decrypts TiVoToGo downloads (program and transport streams; a port of
 tivodecode-ng). It is only tested against a synthetic program stream, so treat transport-stream output as unverified.
-Not implemented yet: applying `mfsadd`/`mfsexpand` (planning works), restoring v3 (TBK3) backups onto a disk,
+Not implemented yet: restoring v3 (TBK3) backups onto a disk,
 recording titles from the MFS object schema.
 
 See [CREDITS.md](CREDITS.md). TiVoTool is licensed GPL-3.0-or-later (see LICENSE).

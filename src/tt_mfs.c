@@ -752,11 +752,18 @@ static void p32(uint8_t *p, uint32_t v, int le)
     if (le) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
     else { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 }
+static void p64(uint8_t *p, uint64_t v, int le)
+{
+    if (le) { p32(p, (uint32_t)v, 1); p32(p + 4, (uint32_t)(v >> 32), 1); }
+    else { p32(p, (uint32_t)(v >> 32), 0); p32(p + 4, (uint32_t)v, 0); }
+}
 static int crc_ok(const uint8_t *d, size_t size, size_t off, int le) { return g32(d + off, le) == mfs_crc(d, size, off, le); }
 static void crc_set(uint8_t *d, size_t size, size_t off, int le) { p32(d + off, mfs_crc(d, size, off, le), le); }
 
 #define VH32_SIZE 232
 #define ZH32_SIZE 72
+#define VH64_SIZE 280
+#define ZH64_SIZE 108
 
 static int vol_write(tt_mfs *m, uint64_t sec, const void *buf, size_t nsec)
 {
@@ -800,14 +807,14 @@ int tt_mfs_verify(tt_mfs *m, char *msg, size_t n)
     return bad;
 }
 
-static int zone_map_bytes(unsigned blocks)
+static int zone_map_bytes(uint64_t blocks, int is64)
 {
     int order = 0;
-    while ((1u << order) < blocks) order++;
+    while ((1ULL << order) < blocks) order++;
     order++;
-    int size = 4 + 28 + ZH32_SIZE;
+    int size = 4 + 28 + (is64 ? ZH64_SIZE : ZH32_SIZE);
     size += (16 + 8) * order; /* as mfstools: sizeof(bitmap_header)+sizeof(pointer) on a 64-bit host; never smaller than needed */
-    for (int o = order; o--;) size += (((1 << o) + 57) / 32) * 4;
+    for (int o = order; o--;) size += (int)((((1ULL << o) + 57) / 32) * 4);
     return size;
 }
 
@@ -846,6 +853,41 @@ static int new_zone_map(uint8_t *buf, int zsectors, uint32_t sector, uint32_t ba
     return zsectors;
 }
 
+/* The 64-bit (Roamio and later) zone map: packed zone_header_64, same bitmap pyramid as the 32-bit one. */
+static int new_zone_map64(uint8_t *buf, int zsectors, uint64_t sector, uint64_t backup, uint64_t first, uint64_t size, uint32_t minalloc,
+                          uint32_t type, uint32_t logstamp, uint32_t fsmem_base, int le)
+{
+    uint64_t blocks = size / minalloc;
+    size -= size % minalloc;
+    memset(buf, 0xaa, (size_t)zsectors * 512);
+    int order = 0;
+    while ((1ULL << order) < blocks) order++;
+    order++;
+    p64(buf + 0, sector, le); p64(buf + 8, backup, le);
+    p64(buf + 16, 0, le); p64(buf + 24, 0, le); p64(buf + 32, 0, le);
+    p64(buf + 40, first, le); p64(buf + 48, first + size - 1, le); p64(buf + 56, size, le); p64(buf + 64, size, le);
+    p32(buf + 72, 0, le); p32(buf + 76, (uint32_t)zsectors, le); p32(buf + 80, minalloc, le); p32(buf + 84, 0, le);
+    p32(buf + 88, logstamp, le); p32(buf + 92, type, le); p32(buf + 96, 0xdeadf00d, le); p32(buf + 100, 0, le); p32(buf + 104, (uint32_t)order, le);
+    uint8_t *ptrs = buf + ZH64_SIZE;
+    uint8_t *cur = ptrs + 4 * order;
+    int ord = order;
+    for (int loop = 0; ord-- > 0; loop++, blocks /= 2) {
+        uint64_t nbits = 1ULL << ord, nints = (nbits + 31) / 32;
+        p32(ptrs + 4 * loop, fsmem_base + (uint32_t)(cur - buf), le);
+        p32(cur + 0, (uint32_t)nbits, le);
+        p32(cur + 12, (uint32_t)nints, le);
+        memset(cur + 16, 0, (size_t)nints * 4);
+        if (blocks & 1) {
+            p32(cur + 4, 1, le);
+            p32(cur + 16 + 4 * ((blocks - 1) / 32), 1u << (31 - (blocks - 1) % 32), le);
+        } else p32(cur + 4, 0, le);
+        p32(cur + 8, 0, le);
+        cur += 16 + (size_t)((nbits + 57) / 32) * 4;
+    }
+    crc_set(buf, (size_t)zsectors * 512, 96, le);
+    return zsectors;
+}
+
 int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, int dry, char *err, size_t el)
 {
     if (!minalloc) minalloc = 0x800;
@@ -853,7 +895,8 @@ int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, i
     if (!m) return -1;
     int rc = -1;
     uint8_t *lastz = NULL, *newz = NULL;
-    if (m->is64 || m->lsb) { snprintf(err, el, "adding volumes is only implemented for 32-bit (Series 1 to TiVo HD) volumes, not this 64-bit/little-endian one"); goto out; }
+    int is64 = m->is64, le = m->lsb;
+    if (!is64 && le) { snprintf(err, el, "adding volumes is not implemented for little-endian 32-bit volumes"); goto out; }
     char msg[200];
     if (tt_mfs_verify(m, msg, sizeof msg) > 0) { snprintf(err, el, "refusing to change a volume with bad checksums: %s", msg); goto out; }
     const tt_part *pa = find_part_by_num(d, app_num), *pm = find_part_by_num(d, media_num);
@@ -868,37 +911,54 @@ int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, i
     char app[40], media[40];
     snprintf(app, sizeof app, "%.*s%d", (int)k, first, app_num);
     snprintf(media, sizeof media, "%.*s%d", (int)k, first, media_num);
-    if (strlen(m->names) + strlen(app) + strlen(media) + 3 >= 128) { snprintf(err, el, "no room in the volume list for two more partitions"); goto out; }
+    if (strlen(m->names) + strlen(app) + strlen(media) + 3 >= (size_t)(is64 ? 132 : 128)) { snprintf(err, el, "no room in the volume list for two more partitions"); goto out; }
     uint64_t appsize = pa->sectors & ~(uint64_t)(VOL_ROUND - 1), mediasize = pm->sectors & ~(uint64_t)(VOL_ROUND - 1);
     uint64_t appstart = m->total, mediastart = appstart + appsize;
-    if (mediastart + mediasize > 0xffffffffULL) { snprintf(err, el, "volume set would exceed 2 TB, which 32-bit MFS cannot address"); goto out; }
-    uint32_t zbytes = (uint32_t)zone_map_bytes((unsigned)(mediasize / minalloc));
+    if (!is64 && mediastart + mediasize > 0xffffffffULL) { snprintf(err, el, "volume set would exceed 2 TB, which 32-bit MFS cannot address"); goto out; }
+    uint32_t zbytes = (uint32_t)zone_map_bytes(mediasize / minalloc, is64);
     uint32_t zsec = (zbytes + 511) / 512;
     if ((uint64_t)zsec * 2 + 2 > appsize) { snprintf(err, el, "application partition too small: needs %llu more bytes", (unsigned long long)(((uint64_t)zsec * 2 + 2 - appsize) * 512)); goto out; }
 
     /* the last zone map in the chain */
-    uint64_t sec = g32(m->hdr + 0xc4, 0), len = g32(m->hdr + 0xcc, 0), lsec = 0, llen = 0;
+    uint64_t sec, len, lsec = 0, llen = 0;
+    if (is64) { sec = g64(m->hdr + 0xd0, le); len = g64(m->hdr + 0xe0, le); }
+    else { sec = g32(m->hdr + 0xc4, 0); len = g32(m->hdr + 0xcc, 0); }
     int guard = 0;
     while (sec && len && guard++ < 256) {
         free(lastz);
         lastz = malloc((size_t)len * 512);
         if (vol_read(m, sec, lastz, (size_t)len)) { snprintf(err, el, "cannot read zone map"); goto out; }
         lsec = sec; llen = len;
-        sec = g32(lastz + 12, 0); len = g32(lastz + 20, 0);
+        if (is64) { sec = g64(lastz + 16, le); len = g32(lastz + 72, le); }
+        else { sec = g32(lastz + 12, 0); len = g32(lastz + 20, 0); }
     }
     if (!lastz) { snprintf(err, el, "no zone maps"); goto out; }
-    uint32_t lbak = g32(lastz + 4, 0);
-    uint32_t fsmem_base = g32(lastz + ZH32_SIZE, 0) - (ZH32_SIZE + g32(lastz + 68, 0) * 4) + (uint32_t)llen * 512 + 512 + 8;
-    uint32_t logstamp = g32(m->hdr + 180, 0);
-    uint32_t nsec = (uint32_t)appstart + 1, nbak = (uint32_t)(appstart + appsize - zsec - 1);
+    uint64_t lbak = is64 ? g64(lastz + 8, le) : g32(lastz + 4, 0);
+    uint32_t fsmem_base, logstamp;
+    if (is64) {
+        fsmem_base = g32(lastz + ZH64_SIZE, le) - (ZH64_SIZE + g32(lastz + 104, le) * 4) + (uint32_t)llen * 512 + 512 + 8;
+        logstamp = g32(lastz + 88, le);
+    } else {
+        fsmem_base = g32(lastz + ZH32_SIZE, 0) - (ZH32_SIZE + g32(lastz + 68, 0) * 4) + (uint32_t)llen * 512 + 512 + 8;
+        logstamp = g32(m->hdr + 180, 0);
+    }
+    uint64_t nsec = appstart + 1, nbak = appstart + appsize - zsec - 1;
     newz = malloc((size_t)zsec * 512);
-    new_zone_map(newz, (int)zsec, nsec, nbak, (uint32_t)mediastart, (uint32_t)mediasize, minalloc, 2, logstamp, fsmem_base, 0);
+    if (is64) new_zone_map64(newz, (int)zsec, nsec, nbak, mediastart, mediasize, minalloc, 2, logstamp, fsmem_base, le);
+    else new_zone_map(newz, (int)zsec, (uint32_t)nsec, (uint32_t)nbak, (uint32_t)mediastart, (uint32_t)mediasize, minalloc, 2, logstamp, fsmem_base, 0);
 
-    if (dry) { snprintf(err, el, "ok: would add %s (application, %llu sectors) and %s (media, %llu sectors); new zone map at sector %u, %u sectors", app, (unsigned long long)appsize, media, (unsigned long long)mediasize, nsec, zsec); rc = 0; goto out; }
+    if (dry) { snprintf(err, el, "ok: would add %s (application, %llu sectors) and %s (media, %llu sectors); new zone map at sector %llu, %u sectors", app, (unsigned long long)appsize, media, (unsigned long long)mediasize, (unsigned long long)nsec, zsec); rc = 0; goto out; }
 
     /* link the previous last zone map to the new one */
-    p32(lastz + 12, nsec, 0); p32(lastz + 16, nbak, 0); p32(lastz + 20, zsec, 0); p32(lastz + 24, (uint32_t)mediasize - (uint32_t)(mediasize % minalloc), 0); p32(lastz + 28, minalloc, 0);
-    crc_set(lastz, (size_t)llen * 512, 40, 0);
+    uint64_t trunc = mediasize - (mediasize % minalloc);
+    if (is64) {
+        p64(lastz + 16, nsec, le); p64(lastz + 24, nbak, le); p64(lastz + 32, trunc, le);
+        p32(lastz + 72, zsec, le); p32(lastz + 84, minalloc, le);
+        crc_set(lastz, (size_t)llen * 512, 96, le);
+    } else {
+        p32(lastz + 12, (uint32_t)nsec, 0); p32(lastz + 16, (uint32_t)nbak, 0); p32(lastz + 20, zsec, 0); p32(lastz + 24, (uint32_t)trunc, 0); p32(lastz + 28, minalloc, 0);
+        crc_set(lastz, (size_t)llen * 512, 40, 0);
+    }
     /* extend the volume set so the new sectors are addressable */
     mvol *va = &m->vols[m->nvols++];
     va->p = pa; va->d = d; va->start = appstart; va->sectors = appsize;
@@ -909,12 +969,12 @@ int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, i
     }
     uint8_t hdr[512];
     memcpy(hdr, m->hdr, 512);
-    char list[160];
+    char list[200];
     snprintf(list, sizeof list, "%s %s %s", m->names, app, media);
-    memset(hdr + 0x24, 0, 128);
+    memset(hdr + 0x24, 0, is64 ? 132 : 128);
     memcpy(hdr + 0x24, list, strlen(list));
-    p32(hdr + 0xa4, (uint32_t)(mediastart + mediasize), 0);
-    crc_set(hdr, VH32_SIZE, 8, 0);
+    if (is64) { p64(hdr + 0xa8, mediastart + mediasize, le); crc_set(hdr, VH64_SIZE, 8, le); }
+    else { p32(hdr + 0xa4, (uint32_t)(mediastart + mediasize), 0); crc_set(hdr, VH32_SIZE, 8, 0); }
     uint64_t v0 = m->vols[0].sectors;
     if (vol_write(m, 0, hdr, 1) || vol_write(m, v0 - 1, hdr, 1)) { snprintf(err, el, "could not write the volume header"); goto out; }
     snprintf(err, el, "added %s and %s", app, media);
@@ -928,31 +988,46 @@ out:
 /* Rebuild each real zone map's layout with new_zone_map and compare everything except allocation state. */
 int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n)
 {
-    if (m->is64 || m->lsb) { snprintf(msg, n, "only for 32-bit big-endian volumes"); return -1; }
-    uint64_t sec = g32(m->hdr + 0xc4, 0), len = g32(m->hdr + 0xcc, 0);
+    int is64 = m->is64, le = m->lsb;
+    if (!is64 && le) { snprintf(msg, n, "not for little-endian 32-bit volumes"); return -1; }
+    uint64_t sec, len;
+    if (is64) { sec = g64(m->hdr + 0xd0, le); len = g64(m->hdr + 0xe0, le); }
+    else { sec = g32(m->hdr + 0xc4, 0); len = g32(m->hdr + 0xcc, 0); }
     int idx = 0, bad = 0;
+    size_t zh = is64 ? ZH64_SIZE : ZH32_SIZE;
     while (sec && len && len < 4096 && idx < 256) {
         uint8_t *z = malloc((size_t)len * 512), *g = malloc((size_t)len * 512 + 4096);
         if (vol_read(m, sec, z, (size_t)len)) { free(z); free(g); return -1; }
-        uint32_t minalloc = g32(z + 56, 0), size = g32(z + 52, 0), type = g32(z + 32, 0), first = g32(z + 44, 0);
-        uint32_t order = g32(z + 68, 0);
-        uint32_t base = g32(z + ZH32_SIZE, 0) - (ZH32_SIZE + order * 4);
-        uint32_t want = (uint32_t)zone_map_bytes(size / minalloc);
-        int ok = (want + 511) / 512 >= (uint32_t)len;
-                new_zone_map(g, (int)len, g32(z, 0), g32(z + 4, 0), first, size, minalloc, type, g32(z + 36, 0), base, 0);
-        /* header words 0..11 except next ptrs (12..28), checksum (40), last (48 is derived: ok), free (60) */
-        for (int off = 0; off < ZH32_SIZE + 4 * (int)order && ok; off += 4) {
-            if ((off >= 12 && off < 32) || off == 40 || off == 60) continue;
-            if (memcmp(z + off, g + off, 4)) { ok = 0; fprintf(stderr, "zone %d: header word at %d differs\n", idx, off); }
+        uint64_t minalloc, size, first, type, order, zsec, zbak;
+        uint32_t logst;
+        if (is64) {
+            zsec = g64(z, le); zbak = g64(z + 8, le); first = g64(z + 40, le); size = g64(z + 56, le);
+            minalloc = g32(z + 80, le); logst = g32(z + 88, le); type = g32(z + 92, le); order = g32(z + 104, le);
+        } else {
+            zsec = g32(z, 0); zbak = g32(z + 4, 0); first = g32(z + 44, 0); size = g32(z + 52, 0);
+            minalloc = g32(z + 56, 0); logst = g32(z + 36, 0); type = g32(z + 32, 0); order = g32(z + 68, 0);
         }
-        /* bitmap headers: nbits and nints must match */
-        uint32_t o = ZH32_SIZE + order * 4;
+        uint32_t base = g32(z + zh, le) - (uint32_t)(zh + order * 4);
+        uint32_t want = (uint32_t)zone_map_bytes(size / minalloc, is64);
+        int ok = (want + 511) / 512 >= (uint32_t)len;
+        if (is64) new_zone_map64(g, (int)len, zsec, zbak, first, size, (uint32_t)minalloc, (uint32_t)type, logst, base, le);
+        else new_zone_map(g, (int)len, (uint32_t)zsec, (uint32_t)zbak, (uint32_t)first, (uint32_t)size, (uint32_t)minalloc, (uint32_t)type, logst, base, 0);
+        /* header words except the next-zone pointer, the checksum and the free count */
+        for (size_t off = 0; off < zh + 4 * order && ok; off += 4) {
+            int skip;
+            if (is64) skip = (off >= 16 && off < 40) || (off >= 64 && off < 76) || off == 84 || off == 96 || (off >= 40 && off < 64 && 0);
+            else skip = (off >= 12 && off < 32) || off == 40 || off == 60;
+            if (skip) continue;
+            if (memcmp(z + off, g + off, 4)) { ok = 0; fprintf(stderr, "zone %d: header word at %zu differs\n", idx, off); }
+        }
+        uint32_t o = (uint32_t)(zh + order * 4);
         for (uint32_t i = 0; i < order && ok; i++) {
             if (memcmp(z + o, g + o, 4) || memcmp(z + o + 12, g + o + 12, 4)) { ok = 0; fprintf(stderr, "zone %d bitmap %u layout differs\n", idx, i); }
-            o += 16 + ((g32(z + o, 0) + 57) / 32) * 4;
+            o += 16 + ((g32(z + o, le) + 57) / 32) * 4;
         }
         if (!ok) bad++;
-        sec = g32(z + 12, 0); len = g32(z + 20, 0);
+        if (is64) { sec = g64(z + 16, le); len = g32(z + 72, le); }
+        else { sec = g32(z + 12, 0); len = g32(z + 20, 0); }
         free(z); free(g); idx++;
     }
     snprintf(msg, n, "%d zone maps rebuilt, %d with a different layout", idx, bad);

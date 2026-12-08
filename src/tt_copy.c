@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <zlib.h>
 
 #define CHUNK (1u << 20)
@@ -246,14 +247,189 @@ static int write_bak(tt_disk *d, tt_src *out, int swabbed, const tt_copy_opts *o
     return rc ? -1 : 0;
 }
 
+
+/* ------------------------------------------------- MFS Live (WinMFS / DvrBARS "MFSLIVEV002") ----
+ * Written to the layout read by open_live in tt_bak.c (worked out from 13 real backups): 0xC4 header, the boot sector,
+ * the boot-set partitions (kernel, root, var of the active slot) and the MFS application partitions each as one zlib
+ * stream, and the stream data of the recordings as {fsid, sectors, 0, 0, start} runs. Header words at 0x70 and 0x84
+ * are statistics WinMFS keeps whose meaning is not known; they are written as 0. Not tested with WinMFS itself. */
+typedef struct { uint32_t fsid; uint64_t sec, cnt; } lrun; /* fsid field holds the inode number written to the run header */
+typedef struct { lrun *v; size_t n, cap; uint32_t fsid; uint64_t zf[64], zs[64]; int nz; tt_mfs *m_; } lscan;
+static int lrun_cb(uint64_t sec, uint64_t cnt, void *ud)
+{
+    lscan *l = ud;
+    int in = 0;
+    for (int i = 0; i < l->nz; i++) if (sec >= l->zf[i] && sec + cnt <= l->zf[i] + l->zs[i]) in = 1;
+    if (!in) return 0;
+    if (l->n == l->cap) { l->cap = l->cap ? l->cap * 2 : 256; l->v = realloc(l->v, l->cap * sizeof *l->v); }
+    l->v[l->n++] = (lrun){l->fsid, sec, cnt};
+    return 0;
+}
+static int lino_cb(const tt_inode *in, void *ud)
+{
+    lscan *l = ud;
+    /* only the small system streams (loopsets, demo and the like), never recordings: in 12 of 13 real WinMFS backups every kept
+     * stream has fsid <= 2421 and every skipped one >= 3287, so the cut is put at 3000 */
+    if (in->type == 2 && in->fsid <= 3000 && in->blockused) {
+        const uint8_t *r = in->raw;
+        l->fsid = tt_mfs_lsb(l->m_) ? (uint32_t)(r[16] | r[17] << 8 | r[18] << 16 | (uint32_t)r[19] << 24) : (uint32_t)(r[19] | r[18] << 8 | r[17] << 16 | (uint32_t)r[16] << 24);
+        tt_mfs_runs(l->m_, in, lrun_cb, l);
+    }
+    return 0;
+}
+
+static uint32_t ext_wtime(tt_disk *d, const tt_part *p)
+{
+    uint8_t b[1024];
+    if (!p || p->sectors < 4 || tt_part_read(d, p, 2, b, 2)) return 0;
+    if (b[56] != 0x53 || b[57] != 0xEF) return 0;
+    return b[48] | b[49] << 8 | b[50] << 16 | (uint32_t)b[51] << 24;
+}
+static const tt_part *part_by_num(tt_disk *d, int n)
+{
+    for (int i = 0; i < d->nparts; i++) if (d->parts[i].num == n && d->parts[i].sectors) return &d->parts[i];
+    return NULL;
+}
+static int live_deflate(tt_disk *d, const tt_part *p, tt_src *out, uint64_t *pos, int swab, int level, const tt_copy_opts *o, uint64_t *done, uint64_t want, uint64_t *comp)
+{
+    zsink zs;
+    memset(&zs, 0, sizeof zs);
+    zs.o = out; zs.pos = *pos; zs.ob = malloc(CHUNK);
+    if (deflateInit(&zs.z, level) != Z_OK) { free(zs.ob); return -1; }
+    uint8_t *buf = malloc(CHUNK);
+    int rc = 0;
+    for (uint64_t s = 0; s < p->sectors && !rc; s += CHUNK / 512) {
+        uint64_t n = p->sectors - s < CHUNK / 512 ? p->sectors - s : CHUNK / 512;
+        rc = tt_part_read(d, p, s, buf, (size_t)n);
+        if (!rc && swab) swap_buf(buf, (size_t)n * 512);
+        if (!rc) rc = zs_write(&zs, buf, (size_t)n * 512, Z_NO_FLUSH);
+        *done += n * 512;
+        if (o->progress) o->progress(o->ud, *done, want);
+        if (o->cancel && *o->cancel) rc = -2;
+    }
+    if (!rc) rc = zs_write(&zs, "", 0, Z_FINISH);
+    deflateEnd(&zs.z);
+    *comp = zs.pos - *pos; *pos = zs.pos;
+    free(buf); free(zs.ob);
+    return rc;
+}
+static int write_live(tt_disk *d, tt_src *out, int swab, const tt_copy_opts *o, char *err, size_t el)
+{
+    const tt_part *boot[3] = {0}, *app[16], *med[16];
+    int napp = 0, nmed = 0;
+    int slot = 2;
+    int has2 = part_by_num(d, 2) && part_by_num(d, 3) && part_by_num(d, 4), has5 = part_by_num(d, 5) && part_by_num(d, 6) && part_by_num(d, 7);
+    if (has5 && !has2) slot = 5;
+    else if (has2 && has5) slot = ext_wtime(d, part_by_num(d, 6)) > ext_wtime(d, part_by_num(d, 3)) ? 5 : 2; /* the root written last is the active slot */
+    for (int i = 0; i < 3; i++) boot[i] = part_by_num(d, slot + i);
+    mfsmap mm = {d, 0, {0}, {0}, {0}};
+    uint64_t cum = 0;
+    for (int i = 0; i < d->nparts; i++) {
+        const tt_part *p = &d->parts[i];
+        if (strcmp(tt_part_kind(p), "MFS") || !p->sectors) continue;
+        if (mm.nmfs < 32) { mm.mfs[mm.nmfs] = p; mm.mfs_start[mm.nmfs] = cum; mm.mfs_sec[mm.nmfs] = p->sectors & ~1023ULL; cum += mm.mfs_sec[mm.nmfs]; mm.nmfs++; }
+        int ismed = strstr(p->name, "media") != NULL;
+        if (!strstr(p->name, "media") && !strstr(p->name, "pplication")) ismed = (mm.nmfs % 2) == 0;
+        if (ismed) { if (nmed < 16) med[nmed++] = p; } else if (napp < 16) app[napp++] = p;
+    }
+    if (!mm.nmfs || !boot[0] || !boot[1] || !boot[2]) { err_(err, el, "MFS Live backups need the kernel, root and var partitions and the MFS pair on the drive", NULL); return -1; }
+    int n1 = 3, n2 = mm.nmfs;
+    uint64_t t1 = 0xc4 + 512, t2 = t1 + 40ULL * n1, pos = t2 + 40ULL * n2, d1 = pos;
+    int level = o->level > 0 ? o->level : 6;
+    uint64_t want = 512, done = 0;
+    for (int i = 0; i < n1; i++) want += boot[i]->sectors * 512;
+    for (int i = 0; i < napp; i++) want += app[i]->sectors * 512;
+    uint8_t *tab = calloc((size_t)(n1 + n2), 40);
+    uint8_t hdr[0xc4 + 512] = {0};
+    int rc = 0;
+    for (int i = 0; i < n1 && !rc; i++) {
+        uint64_t c;
+        rc = live_deflate(d, boot[i], out, &pos, swab, level, o, &done, want, &c);
+        put32(tab + 40 * i, (uint32_t)boot[i]->num); put32(tab + 40 * i + 12, 1); put64(tab + 40 * i + 24, boot[i]->sectors); put64(tab + 40 * i + 32, c);
+    }
+    uint64_t d2 = pos;
+    for (int k = 0; k < n2 && !rc; k++) {
+        const tt_part *p = mm.mfs[k];
+        uint8_t *r = tab + 40 * (n1 + k);
+        int ismed = 1;
+        for (int j = 0; j < napp; j++) if (app[j] == p) ismed = 0;
+        put32(r, (uint32_t)p->num); put32(r + 12, 1); put64(r + 24, p->sectors);
+        if (ismed) { put64(r + 16, 0x40); continue; }
+        uint64_t c;
+        rc = live_deflate(d, p, out, &pos, swab, level, o, &done, want, &c);
+        put64(r + 32, c);
+    }
+    uint64_t media_at = pos;
+    uint32_t nruns = 0;
+    if (!rc) {
+        char e[160];
+        tt_mfs *m = tt_mfs_open(d, e, sizeof e);
+        lscan l = {0};
+        l.m_ = m;
+        if (m) {
+            for (int i = 0; i < tt_mfs_nzones(m) && l.nz < 64; i++) { int t; uint64_t f, s2, fr; tt_mfs_zone_info(m, i, &t, &f, &s2, &fr); if (t == 2) { l.zf[l.nz] = f; l.zs[l.nz] = s2; l.nz++; } }
+            tt_mfs_foreach_inode(m, lino_cb, &l);
+        }
+        uint8_t *buf = malloc(CHUNK);
+        for (size_t i = 0; i < l.n && !rc; i++) {
+            for (uint64_t off = 0; off < l.v[i].cnt && !rc;) {
+                uint64_t n = l.v[i].cnt - off > 0xff00 ? 0xff00 : l.v[i].cnt - off;
+                uint8_t mh[24] = {0};
+                put32(mh, l.v[i].fsid); put32(mh + 4, (uint32_t)n); put64(mh + 16, l.v[i].sec + off);
+                rc = tt_write(out, pos, mh, 24);
+                pos += 24;
+                for (uint64_t s2 = 0; s2 < n && !rc; s2 += CHUNK / 512) {
+                    uint64_t c = n - s2 < CHUNK / 512 ? n - s2 : CHUNK / 512;
+                    rc = mfs_read(&mm, l.v[i].sec + off + s2, buf, (size_t)c);
+                    if (!rc && swab) swap_buf(buf, (size_t)c * 512);
+                    if (!rc) rc = tt_write(out, pos, buf, (size_t)c * 512);
+                    pos += c * 512;
+                    if (o->cancel && *o->cancel) rc = -2;
+                }
+                off += n; nruns++;
+            }
+        }
+        free(buf); free(l.v);
+        if (m) tt_mfs_close(m);
+    }
+    if (!rc) {
+        memcpy(hdr, "MFSLIVEV002", 11);
+        snprintf((char *)hdr + 0x20, 32, "not set in MFS");
+        hdr[0x60] = swab ? 1 : 0; hdr[0x62] = 3;
+        put32(hdr + 0x68, (uint32_t)n1); put32(hdr + 0x6c, (uint32_t)n2); put32(hdr + 0x74, nruns);
+        put32(hdr + 0x78, napp && app[0]->sectors == 0x90000 ? 0x80000 : 0x40000); /* 0x80000 on every 11.x image, 0x40000 on all others seen */ put32(hdr + 0x7c, (uint32_t)d->sectors);
+        put64(hdr + 0x8c, t1); put64(hdr + 0x94, t2); put64(hdr + 0x9c, media_at); put64(hdr + 0xa4, d1); put64(hdr + 0xac, d2);
+        time_t now = time(NULL);
+        struct tm *tmv = localtime(&now);
+        if (tmv) {
+            uint16_t st[8] = {(uint16_t)(tmv->tm_year + 1900), (uint16_t)(tmv->tm_mon + 1), (uint16_t)tmv->tm_wday, (uint16_t)tmv->tm_mday, (uint16_t)tmv->tm_hour, (uint16_t)tmv->tm_min, (uint16_t)tmv->tm_sec, 0};
+            for (int i = 0; i < 8; i++) { hdr[0xb4 + 2 * i] = (uint8_t)st[i]; hdr[0xb5 + 2 * i] = (uint8_t)(st[i] >> 8); }
+        }
+        rc = tt_read(d->src, 0, hdr + 0xc4, 512);
+        if (!rc && swab) swap_buf(hdr + 0xc4, 512);
+        if (!rc) rc = tt_write(out, 0, hdr, sizeof hdr) || tt_write(out, t1, tab, (size_t)(n1 + n2) * 40);
+    }
+    free(tab);
+    if (rc == -2) err_(err, el, "cancelled", NULL);
+    else if (rc) err_(err, el, "MFS Live backup failed while reading or writing", NULL);
+    return rc ? -1 : 0;
+}
+
 /* ---------------------------------------------------------------- driver */
 static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_copy_opts *o, char *err, size_t el)
 {
     tt_outfmt fmt = o->fmt;
     if (ends_with(dst, ".vhd")) fmt = TT_OUT_VHD;
-    else if (ends_with(dst, ".tbk") || ends_with(dst, ".bak")) fmt = TT_OUT_TBK;
+    else if (fmt != TT_OUT_LIVE && (ends_with(dst, ".tbk") || ends_with(dst, ".bak"))) fmt = TT_OUT_TBK;
     int swab = o->swab_out < 0 ? src_swabbed : o->swab_out;
     uint64_t total = d->sectors * 512;
+    if (fmt == TT_OUT_LIVE) {
+        tt_src *out = tt_src_create(dst, -1);
+        if (!out) { err_(err, el, "cannot create %s", dst); return -1; }
+        int rc = write_live(d, out, swab, o, err, el);
+        tt_close(out);
+        return rc;
+    }
     if (fmt == TT_OUT_BAK || fmt == TT_OUT_TBK) {
         tt_src *out = tt_src_create(dst, -1);
         if (!out) { err_(err, el, "cannot create %s", dst); return -1; }

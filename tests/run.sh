@@ -86,4 +86,15 @@ if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     ok "HMO server: container XML, file transfer, traversal refused"
     unset TT_TIVO_REMOTE_PORT TT_TIVO_SCHEME TT_FAKE_LOG FAKE_TIVO
 fi
+# MFS Live writer: refuses a disk without the boot partitions instead of writing a backup WinMFS cannot use
+$TT backup $T/plain.img $T/l.tbk -f live >/dev/null 2>&1 && fail "live backup of a disk without boot partitions was accepted"
+ok "MFS Live backup refuses a disk without kernel/root/var partitions"
+# optional: real backups. TT_REAL_LIVE=/path/to/a.tbk checks restore(original) == restore(live backup written by us)
+if [ -n "$TT_REAL_LIVE" ]; then
+    $TT restore "$TT_REAL_LIVE" $T/rl_a.img >/dev/null 2>&1 || fail "restore of real backup"
+    $TT backup $T/rl_a.img $T/rl.tbk -f live >/dev/null 2>&1 || fail "live backup of real image"
+    $TT restore $T/rl.tbk $T/rl_b.img >/dev/null 2>&1 || fail "restore of our live backup"
+    cmp -s $T/rl_a.img $T/rl_b.img || fail "live backup round trip differs"
+    ok "real backup: restore(original) == restore(our MFS Live backup)"
+fi
 echo "all tests passed"
