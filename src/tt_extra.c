@@ -45,6 +45,27 @@ int tt_mfs_expand_plan(tt_disk *d, tt_expand_plan *o)
     return 0;
 }
 
+int tt_mfs_expand_apply(tt_disk *d, int dry, char *msg, size_t n)
+{
+    tt_expand_plan pl;
+    tt_mfs_expand_plan(d, &pl);
+    if (!pl.can_expand) { snprintf(msg, n, "%s", pl.msg); return -1; }
+    uint64_t end = 0;
+    for (int i = 0; i < d->nparts; i++) {
+        if (!strcmp(d->parts[i].type, "Apple_Free")) continue;
+        uint64_t e = d->parts[i].start + d->parts[i].sectors;
+        if (e > end) end = e;
+    }
+    end = (end + 63) & ~63ULL;
+    uint64_t app = pl.app_sectors, media = ((d->sectors - end - app) & ~1023ULL);
+    if (dry) { snprintf(msg, n, "would add an MFS application partition of %llu sectors and a media partition of %llu sectors at sector %llu", (unsigned long long)app, (unsigned long long)media, (unsigned long long)end); return 0; }
+    int a = tt_apm_add(d, "MFS application region", "MFS", end, app, msg, n);
+    if (a < 0) return -1;
+    int b = tt_apm_add(d, "MFS media region", "MFS", end + app, media, msg, n);
+    if (b < 0) return -1;
+    return tt_mfs_add_pair(d, a, b, 0, 0, msg, n);
+}
+
 /* ------------------------------------------------------------- credits */
 void tt_print_credits(void)
 {

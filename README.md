@@ -25,6 +25,8 @@ build/tivotool backup /dev/rdisk4 backup.tbk
 
 ## Status
 
+`mfsadd` / `mfsexpand` (32-bit MFS: Series 1 to TiVo HD) default to a dry run; `--apply` writes. The checksum code is verified against real volumes (`tivotool verify`), and an expanded copy of a real Sony image re-verifies and re-opens, but this has not been tried on a physical TiVo drive: work on an image or a backup first. 64-bit (Roamio-class) volumes are refused.
+
 Verified on real TiVo backups from the MarioCube restore-image library (MFS Live `.tbk` files from a Series 1, Series 2 and TiVo HD): the MFS tree, `@streams` recordings (real `.ty` data) and the ext root all browse and extract, and a backup converts to a raw image.
 
 Reading and imaging are tested against synthetic disks built by `tests/mkimage.c`. Real-world MFS, mfstools backups

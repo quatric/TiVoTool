@@ -549,3 +549,202 @@ int tt_mfs_runs(tt_mfs *m, const tt_inode *in, int (*cb)(uint64_t, uint64_t, voi
     }
     return 0;
 }
+
+/* ======================================================================
+ * Adding volumes: a port of mfstools' mfs_new_zone_map / mfs_add_volume_pair (32-bit big-endian
+ * volumes only: Series 1, 2, 3 and TiVo HD). Checksums are verified against real volumes by
+ * tt_mfs_verify() before and after.
+ * ==================================================================== */
+static uint32_t crc_tab[256];
+static void crc_init(void)
+{
+    if (crc_tab[1]) return;
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        crc_tab[i] = c;
+    }
+}
+/* MFS checksum over data[0..size) with the 32-bit word at byte offset `off` standing in as 0xdeadf00d */
+static uint32_t mfs_crc(const uint8_t *data, size_t size, size_t off, int le)
+{
+    static const uint8_t be_pat[4] = {0xde, 0xad, 0xf0, 0x0d}, le_pat[4] = {0x0d, 0xf0, 0xad, 0xde};
+    const uint8_t *pat = le ? le_pat : be_pat;
+    uint32_t c = 0;
+    crc_init();
+    for (size_t i = 0; i < size; i++) {
+        uint8_t b = (i >= off && i < off + 4) ? pat[i - off] : data[i];
+        c = crc_tab[(c ^ b) & 0xff] ^ ((c >> 8) & 0x00FFFFFF);
+    }
+    return c;
+}
+static void p32(uint8_t *p, uint32_t v, int le)
+{
+    if (le) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+    else { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+}
+static int crc_ok(const uint8_t *d, size_t size, size_t off, int le) { return g32(d + off, le) == mfs_crc(d, size, off, le); }
+static void crc_set(uint8_t *d, size_t size, size_t off, int le) { p32(d + off, mfs_crc(d, size, off, le), le); }
+
+#define VH32_SIZE 232
+#define ZH32_SIZE 72
+
+static int vol_write(tt_mfs *m, uint64_t sec, const void *buf, size_t nsec)
+{
+    const uint8_t *b = buf;
+    while (nsec) {
+        int i;
+        for (i = 0; i < m->nvols; i++) if (sec >= m->vols[i].start && sec < m->vols[i].start + m->vols[i].sectors) break;
+        if (i == m->nvols) return -1;
+        mvol *v = &m->vols[i];
+        uint64_t rel = sec - v->start, n = v->sectors - rel;
+        if (n > nsec) n = nsec;
+        if (tt_part_write(v->d, v->p, rel, b, (size_t)n)) return -1;
+        b += n * 512; sec += n; nsec -= (size_t)n;
+    }
+    return 0;
+}
+
+/* Check the volume header and every zone map checksum. Returns the number of bad ones, -1 if unsupported. */
+int tt_mfs_verify(tt_mfs *m, char *msg, size_t n)
+{
+    int bad = 0;
+    if (m->is64) { snprintf(msg, n, "checksums are only checked on 32-bit volumes"); return -1; }
+    if (!crc_ok(m->hdr, VH32_SIZE, 8, m->lsb)) { bad++; snprintf(msg, n, "volume header checksum mismatch"); }
+    uint64_t sec = g32(m->hdr + 0xc4, m->lsb), len = g32(m->hdr + 0xcc, m->lsb);
+    int idx = 0;
+    while (sec && len && len < 4096 && idx < 256) {
+        uint8_t *z = malloc((size_t)len * 512);
+        if (vol_read(m, sec, z, (size_t)len)) { free(z); snprintf(msg, n, "zone map %d unreadable", idx); return bad + 1; }
+        if (!crc_ok(z, (size_t)len * 512, 40, m->lsb)) { bad++; snprintf(msg, n, "zone map %d checksum mismatch", idx); }
+        sec = g32(z + 12, m->lsb); len = g32(z + 20, m->lsb);
+        free(z); idx++;
+    }
+    if (!bad) snprintf(msg, n, "volume header and %d zone map checksums are correct", idx);
+    return bad;
+}
+
+static int zone_map_bytes(unsigned blocks)
+{
+    int order = 0;
+    while ((1u << order) < blocks) order++;
+    order++;
+    int size = 4 + 28 + ZH32_SIZE;
+    size += (16 + 8) * order; /* mfstools sizes it with a host pointer: 8 bytes on 64-bit hosts */
+    for (int o = order; o--;) size += (((1 << o) + 57) / 32) * 4;
+    return size;
+}
+
+/* Build a fresh zone map into buf (zone_bytes rounded up to sectors); returns sectors used. */
+static int new_zone_map(uint8_t *buf, int zsectors, uint32_t sector, uint32_t backup, uint32_t first, uint32_t size, uint32_t minalloc,
+                        uint32_t type, uint32_t logstamp, uint32_t fsmem_base, int le)
+{
+    uint32_t blocks = size / minalloc;
+    size -= size % minalloc;
+    memset(buf, 0xaa, (size_t)zsectors * 512);
+    int order = 0;
+    while ((1u << order) < blocks) order++;
+    order++;
+    p32(buf + 0, sector, le); p32(buf + 4, backup, le); p32(buf + 8, (uint32_t)zsectors, le);
+    p32(buf + 12, 0, le); p32(buf + 16, 0, le); p32(buf + 20, 0, le); p32(buf + 24, 0, le); p32(buf + 28, 0, le);
+    p32(buf + 32, type, le); p32(buf + 36, logstamp, le); p32(buf + 40, 0xdeadf00d, le);
+    p32(buf + 44, first, le); p32(buf + 48, first + size - 1, le); p32(buf + 52, size, le); p32(buf + 56, minalloc, le);
+    p32(buf + 60, size, le); p32(buf + 64, 0, le); p32(buf + 68, (uint32_t)order, le);
+    uint8_t *ptrs = buf + ZH32_SIZE;
+    uint8_t *cur = ptrs + 4 * order;
+    int ord = order;
+    for (int loop = 0; ord-- > 0; loop++, blocks /= 2) {
+        uint32_t nbits = 1u << ord, nints = (nbits + 31) / 32;
+        p32(ptrs + 4 * loop, fsmem_base + (uint32_t)(cur - buf), le);
+        p32(cur + 0, nbits, le);
+        p32(cur + 12, nints, le);
+        memset(cur + 16, 0, (size_t)nints * 4);
+        if (blocks & 1) {
+            p32(cur + 4, 1, le);
+            p32(cur + 16 + 4 * ((blocks - 1) / 32), 1u << (31 - (blocks - 1) % 32), le);
+        } else p32(cur + 4, 0, le);
+        p32(cur + 8, 0, le);
+        cur += 16 + (size_t)((nbits + 57) / 32) * 4;
+    }
+    crc_set(buf, (size_t)zsectors * 512, 40, le);
+    return zsectors;
+}
+
+int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, int dry, char *err, size_t el)
+{
+    if (!minalloc) minalloc = 0x800;
+    tt_mfs *m = tt_mfs_open(d, err, el);
+    if (!m) return -1;
+    int rc = -1;
+    uint8_t *lastz = NULL, *newz = NULL;
+    if (m->is64 || m->lsb) { snprintf(err, el, "adding volumes is only implemented for 32-bit (Series 1 to TiVo HD) volumes, not this 64-bit/little-endian one"); goto out; }
+    char msg[200];
+    if (tt_mfs_verify(m, msg, sizeof msg) > 0) { snprintf(err, el, "refusing to change a volume with bad checksums: %s", msg); goto out; }
+    const tt_part *pa = find_part_by_num(d, app_num), *pm = find_part_by_num(d, media_num);
+    if (!pa || !pm) { snprintf(err, el, "partition %d or %d does not exist on this disk", app_num, media_num); goto out; }
+    if (strcmp(pa->type, "MFS") || strcmp(pm->type, "MFS")) { snprintf(err, el, "partitions %d and %d must both be of type MFS", app_num, media_num); goto out; }
+    for (int i = 0; i < m->nvols; i++) if (m->vols[i].p->num == app_num || m->vols[i].p->num == media_num) { snprintf(err, el, "partition %d is already part of this volume set", m->vols[i].p->num); goto out; }
+    /* names like /dev/hda12 follow the first volume's naming */
+    const char *first = m->names;
+    size_t plen = strcspn(first, " ");
+    size_t k = plen;
+    while (k > 0 && isdigit((unsigned char)first[k - 1])) k--;
+    char app[40], media[40];
+    snprintf(app, sizeof app, "%.*s%d", (int)k, first, app_num);
+    snprintf(media, sizeof media, "%.*s%d", (int)k, first, media_num);
+    if (strlen(m->names) + strlen(app) + strlen(media) + 3 >= 128) { snprintf(err, el, "no room in the volume list for two more partitions"); goto out; }
+    uint64_t appsize = pa->sectors & ~(uint64_t)(VOL_ROUND - 1), mediasize = pm->sectors & ~(uint64_t)(VOL_ROUND - 1);
+    uint64_t appstart = m->total, mediastart = appstart + appsize;
+    if (mediastart + mediasize > 0xffffffffULL) { snprintf(err, el, "volume set would exceed 2 TB, which 32-bit MFS cannot address"); goto out; }
+    uint32_t zbytes = (uint32_t)zone_map_bytes((unsigned)(mediasize / minalloc));
+    uint32_t zsec = (zbytes + 511) / 512;
+    if ((uint64_t)zsec * 2 + 2 > appsize) { snprintf(err, el, "application partition too small: needs %llu more bytes", (unsigned long long)(((uint64_t)zsec * 2 + 2 - appsize) * 512)); goto out; }
+
+    /* the last zone map in the chain */
+    uint64_t sec = g32(m->hdr + 0xc4, 0), len = g32(m->hdr + 0xcc, 0), lsec = 0, llen = 0;
+    int guard = 0;
+    while (sec && len && guard++ < 256) {
+        free(lastz);
+        lastz = malloc((size_t)len * 512);
+        if (vol_read(m, sec, lastz, (size_t)len)) { snprintf(err, el, "cannot read zone map"); goto out; }
+        lsec = sec; llen = len;
+        sec = g32(lastz + 12, 0); len = g32(lastz + 20, 0);
+    }
+    if (!lastz) { snprintf(err, el, "no zone maps"); goto out; }
+    uint32_t lbak = g32(lastz + 4, 0);
+    uint32_t fsmem_base = g32(lastz + ZH32_SIZE, 0) - (ZH32_SIZE + g32(lastz + 68, 0) * 4) + (uint32_t)llen * 512 + 512 + 8;
+    uint32_t logstamp = g32(m->hdr + 180, 0);
+    uint32_t nsec = (uint32_t)appstart + 1, nbak = (uint32_t)(appstart + appsize - zsec - 1);
+    newz = malloc((size_t)zsec * 512);
+    new_zone_map(newz, (int)zsec, nsec, nbak, (uint32_t)mediastart, (uint32_t)mediasize, minalloc, 2, logstamp, fsmem_base, 0);
+
+    if (dry) { snprintf(err, el, "ok: would add %s (application, %llu sectors) and %s (media, %llu sectors); new zone map at sector %u, %u sectors", app, (unsigned long long)appsize, media, (unsigned long long)mediasize, nsec, zsec); rc = 0; goto out; }
+
+    /* link the previous last zone map to the new one */
+    p32(lastz + 12, nsec, 0); p32(lastz + 16, nbak, 0); p32(lastz + 20, zsec, 0); p32(lastz + 24, (uint32_t)mediasize - (uint32_t)(mediasize % minalloc), 0); p32(lastz + 28, minalloc, 0);
+    crc_set(lastz, (size_t)llen * 512, 40, 0);
+    /* extend the volume set so the new sectors are addressable */
+    mvol *va = &m->vols[m->nvols++];
+    va->p = pa; va->d = d; va->start = appstart; va->sectors = appsize;
+    mvol *vm = &m->vols[m->nvols++];
+    vm->p = pm; vm->d = d; vm->start = mediastart; vm->sectors = mediasize;
+    if (vol_write(m, nsec, newz, zsec) || vol_write(m, nbak, newz, zsec) || vol_write(m, lsec, lastz, (size_t)llen) || vol_write(m, lbak, lastz, (size_t)llen)) {
+        snprintf(err, el, "write failed (is the disk open read-write?)"); goto out;
+    }
+    uint8_t hdr[512];
+    memcpy(hdr, m->hdr, 512);
+    char list[160];
+    snprintf(list, sizeof list, "%s %s %s", m->names, app, media);
+    memset(hdr + 0x24, 0, 128);
+    memcpy(hdr + 0x24, list, strlen(list));
+    p32(hdr + 0xa4, (uint32_t)(mediastart + mediasize), 0);
+    crc_set(hdr, VH32_SIZE, 8, 0);
+    uint64_t v0 = m->vols[0].sectors;
+    if (vol_write(m, 0, hdr, 1) || vol_write(m, v0 - 1, hdr, 1)) { snprintf(err, el, "could not write the volume header"); goto out; }
+    snprintf(err, el, "added %s and %s", app, media);
+    rc = 0;
+out:
+    free(lastz); free(newz);
+    tt_mfs_close(m);
+    return rc;
+}

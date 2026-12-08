@@ -171,3 +171,35 @@ int tt_apm_build(const tt_part *p, int n, int le, uint8_t *out)
     }
     return n;
 }
+
+/* Append a partition to the Apple partition map in place (or take over a trailing Apple_Free entry). */
+int tt_apm_add(tt_disk *d, const char *name, const char *type, uint64_t start, uint64_t sectors, char *err, size_t el)
+{
+    int n = d->nparts;
+    if (n < 1) { snprintf(err, el, "no partition map"); return -1; }
+    int slot = n; /* 0-based slot to write */
+    int total = n + 1;
+    const tt_part *last = &d->parts[n - 1];
+    if (!strcmp(last->type, "Apple_Free") && last->start <= start && last->start + last->sectors >= start + sectors) { slot = n - 1; total = n; }
+    else if ((uint64_t)total > d->parts[0].sectors) { snprintf(err, el, "the partition map has no free slot (%d of %llu used)", n, (unsigned long long)d->parts[0].sectors); return -1; }
+    for (int i = 0; i < n; i++)
+        if (i != slot && strcmp(d->parts[i].type, "Apple_partition_map") && d->parts[i].start < start + sectors && start < d->parts[i].start + d->parts[i].sectors) {
+            snprintf(err, el, "new partition would overlap partition %d", d->parts[i].num); return -1;
+        }
+    if (start + sectors > 0xffffffffULL) { snprintf(err, el, "32-bit partition map entries cannot address that far"); return -1; }
+    uint8_t e[512];
+    tt_part np;
+    memset(&np, 0, sizeof np);
+    snprintf(np.name, sizeof np.name, "%s", name); snprintf(np.type, sizeof np.type, "%s", type);
+    np.start = start; np.sectors = sectors;
+    tt_apm_build(&np, 1, d->lsb, e);
+    w32(e + 4, (uint32_t)total, d->lsb);
+    if (tt_write(d->src, (uint64_t)(1 + slot) * 512, e, 512)) { snprintf(err, el, "cannot write the partition map"); return -1; }
+    for (int i = 0; i < total; i++) {
+        if (i == slot) continue;
+        if (tt_read(d->src, (uint64_t)(1 + i) * 512, e, 512)) return -1;
+        w32(e + 4, (uint32_t)total, d->lsb);
+        if (tt_write(d->src, (uint64_t)(1 + i) * 512, e, 512)) { snprintf(err, el, "cannot write the partition map"); return -1; }
+    }
+    return tt_apm_parse(d) ? -1 : slot + 1;
+}

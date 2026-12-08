@@ -237,19 +237,41 @@ static int cmd_restore(int argc, char **argv)
 
 static int cmd_mfsexpand(int argc, char **argv)
 {
+    /* mfsexpand <disk> [--apply]            use the free space after the last partition
+     * mfsadd    <disk> <app#> <media#> [--apply]   add two existing MFS partitions to the volume set */
     if (argc < 1) { usage(); return 2; }
-    tt_disk *d;
+    int apply = 0, nums[2], nn = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--apply")) apply = 1;
+        else if (nn < 2 && argv[i][0] >= '0' && argv[i][0] <= '9') nums[nn++] = atoi(argv[i]);
+    }
     char e[256] = "";
-    int apply = 0;
-    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--apply")) apply = 1;
-    d = tt_disk_open(argv[0], apply, NULL, e, sizeof e);
+    tt_disk *d = tt_disk_open(argv[0], apply, NULL, e, sizeof e);
     if (!d) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
-    tt_expand_plan pl;
-    int rc = tt_mfs_expand_plan(d, &pl);
-    printf("%s\n", pl.msg);
-    if (!rc && apply) printf("--apply is not available yet: this build only plans the expansion\n");
+    int rc;
+    if (nn == 2) rc = tt_mfs_add_pair(d, nums[0], nums[1], 0, !apply, e, sizeof e);
+    else rc = tt_mfs_expand_apply(d, !apply, e, sizeof e);
+    printf("%s\n", e);
+    if (!rc && !apply) printf("dry run only: nothing was written. Re-run with --apply to change the disk (back it up first).\n");
     tt_disk_close(d);
     return rc ? 1 : 0;
+}
+
+static int cmd_verify(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
+    char e[256] = "", msg[256] = "";
+    if (!d) { fprintf(stderr, "tivotool: no disk layout to check\n"); tt_image_close(im); return 1; }
+    tt_mfs *m = tt_mfs_open(d, e, sizeof e);
+    if (!m) { fprintf(stderr, "tivotool: %s\n", e); tt_image_close(im); return 1; }
+    int bad = tt_mfs_verify(m, msg, sizeof msg);
+    printf("%s\n", msg);
+    tt_mfs_close(m);
+    tt_image_close(im);
+    return bad ? 1 : 0;
 }
 
 static int cmd_serve(int argc, char **argv)
@@ -296,6 +318,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "restore") || !strcmp(c, "convert")) return cmd_restore(argc, argv);
     if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
     if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
+    if (!strcmp(c, "verify")) return cmd_verify(argc, argv);
     if (!strcmp(c, "view")) return cmd_view(argc, argv);
     if (!strcmp(c, "decrypt")) return tt_decrypt_main(argc, argv);
     if (!strcmp(c, "mount")) {

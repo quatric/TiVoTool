@@ -262,7 +262,7 @@ static int open_live(tt_bak *b, tt_src *f, const uint8_t *h, char *err, size_t e
         int num = k + 1;
         tp[k].num = num;
         snprintf(tp[k].name, 40, "Unused"); snprintf(tp[k].type, 40, "Apple_Free");
-        if (num == 1) { snprintf(tp[k].name, 40, "Apple"); snprintf(tp[k].type, 40, "Apple_partition_map"); tp[k].start = 1; tp[k].sectors = (uint64_t)slots; continue; }
+        if (num == 1) { snprintf(tp[k].name, 40, "Apple"); snprintf(tp[k].type, 40, "Apple_partition_map"); tp[k].start = 1; tp[k].sectors = 63; continue; }
         const lrec *r = NULL; int pair = -1;
         for (uint32_t i = 0; i < n1; i++) if (r1[i].idx == num) { r = &r1[i]; pair = 0; }
         for (uint32_t i = 0; i < n2; i++) if (r2[i].idx == num) { r = &r2[i]; pair = 1; }

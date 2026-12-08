@@ -144,6 +144,10 @@ typedef struct {
     char msg[256];
 } tt_expand_plan;
 int tt_mfs_expand_plan(tt_disk *d, tt_expand_plan *out);
+int tt_apm_add(tt_disk *d, const char *name, const char *type, uint64_t start, uint64_t sectors, char *err, size_t el); /* returns the new partition number */
+int tt_mfs_expand_apply(tt_disk *d, int dry, char *msg, size_t n);
+int tt_mfs_verify(tt_mfs *m, char *msg, size_t n); /* >0: bad checksums, <0: unsupported */
+int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, int dry, char *err, size_t el);
 
 /* ---------------------------------------------------------------- ext2/3/4 */
 tt_fs *tt_ext_open(tt_disk *d, const tt_part *p, char *err, size_t el);
