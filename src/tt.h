@@ -114,6 +114,7 @@ int tt_inode_parse(const uint8_t raw[512], int lsb, int is64, tt_inode *out);
 tt_mfs *tt_mfs_open(tt_disk *d, char *err, size_t el);
 void tt_mfs_close(tt_mfs *m);
 int tt_mfs_is64(tt_mfs *m);
+int tt_mfs_partial(tt_mfs *m); /* 1 when the image lacks some partitions of the volume set */
 int tt_mfs_lsb(tt_mfs *m);
 uint64_t tt_mfs_sectors(tt_mfs *m, int zone_type); /* 0 inode 1 app 2 media: total sectors */
 uint64_t tt_mfs_free(tt_mfs *m, int zone_type);

@@ -25,6 +25,8 @@ build/tivotool backup /dev/rdisk4 backup.tbk
 
 ## Status
 
+Checked against 13 real MarioCube backups (Series 1, Series 2, DirecTV, Humax, Pioneer, Toshiba, TiVo HD and Roamio): all open, list and verify. One UK Series 1 backup omits the second MFS pair its volume list names; it opens as a partial volume set.
+
 `tivotool verify` checks volume header and zone map checksums on both 32-bit and 64-bit MFS (confirmed on real Series 1/2/3, TiVo HD and Roamio images). The Windows GUI starts and stays up under Wine; its window was not inspected.
 
 The Windows command-line core was run under Wine against real images (listing, extraction byte-identical to the macOS build, checksums). The FUSE driver compiles against macFUSE (`make FUSE=1`) but mounting could not be tested here because the macFUSE system extension was not enabled.

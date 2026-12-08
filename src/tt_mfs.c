@@ -34,6 +34,7 @@ struct tt_mfs {
     uint32_t inodes;
     const tt_mfs_hooks *hk; void *hctx;
     tt_disk **disks; int ndisks;
+    int partial; /* volume set is incomplete: later partitions are not in this image */
     struct recidx *ri;
 };
 
@@ -395,7 +396,11 @@ static int parse_zone_chain(tt_mfs *m, char *err, size_t el)
         uint8_t *z = malloc((size_t)len * 512);
         if (!z) return -1;
         if (vol_read(m, sec, z, (size_t)len)) {
-            if (!bak || bak == 0xdeadbeef || vol_read(m, bak, z, (size_t)len)) { free(z); snprintf(err, el, "zone map unreadable"); return -1; }
+            if (!bak || bak == 0xdeadbeef || vol_read(m, bak, z, (size_t)len)) {
+                free(z);
+                if (m->nzones && m->partial) break; /* the rest lives in partitions this image lacks */
+                snprintf(err, el, "zone map unreadable"); return -1;
+            }
         }
         mzone zn;
         uint64_t nsec, nbak, nlen;
@@ -471,7 +476,8 @@ tt_mfs *tt_mfs_open_disks(tt_disk **disks, int nd, char *err, size_t el)
         }
         if (ds < 0 || ds >= nd || !disks[ds]) { snprintf(err, el, "volume set needs another drive (%.*s): pass its image too", (int)strcspn(p, " \t\r\n"), p); free(m); return NULL; }
         const tt_part *pp = find_part_by_num(disks[ds], num);
-        if (!pp) { snprintf(err, el, "partition %d missing on drive %c", num, 'a' + ds); free(m); return NULL; }
+        /* a backup of an expanded drive can omit later pairs: carry on with what is there (partial) */
+        if (!pp || !pp->sectors) { if (m->nvols < 2) { snprintf(err, el, "partition %d missing on drive %c", num, 'a' + ds); free(m); return NULL; } m->partial = 1; break; }
         mvol *v = &m->vols[m->nvols++];
         v->p = pp; v->d = disks[ds]; v->start = cum; v->sectors = pp->sectors & ~(uint64_t)(VOL_ROUND - 1);
         cum += v->sectors;
@@ -505,6 +511,7 @@ void tt_mfs_close(tt_mfs *m)
     free(m);
 }
 int tt_mfs_is64(tt_mfs *m) { return m->is64; }
+int tt_mfs_partial(tt_mfs *m) { return m->partial; }
 int tt_mfs_lsb(tt_mfs *m) { return m->lsb; }
 uint64_t tt_mfs_sectors(tt_mfs *m, int t) { return t >= 0 && t < 3 ? m->zsize[t] : 0; }
 uint64_t tt_mfs_free(tt_mfs *m, int t) { return t >= 0 && t < 3 ? m->zfree[t] : 0; }
@@ -779,7 +786,11 @@ int tt_mfs_verify(tt_mfs *m, char *msg, size_t n)
     int idx = 0;
     while (sec && len && len < 4096 && idx < 256) {
         uint8_t *z = malloc((size_t)len * 512);
-        if (vol_read(m, sec, z, (size_t)len)) { free(z); snprintf(msg, n, "zone map %d unreadable", idx); return bad + 1; }
+        if (vol_read(m, sec, z, (size_t)len)) {
+            free(z);
+            if (m->partial && idx) { if (!bad) snprintf(msg, n, "%d zone map checksums are correct; the rest are in partitions missing from this image", idx); return bad; }
+            snprintf(msg, n, "zone map %d unreadable", idx); return bad + 1;
+        }
         if (!crc_ok(z, (size_t)len * 512, zoff, le)) { bad++; snprintf(msg, n, "zone map %d checksum mismatch", idx); }
         if (m->is64) { sec = g64(z + 16, le); len = g32(z + 72, le); }
         else { sec = g32(z + 12, le); len = g32(z + 20, le); }
