@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>TiVoTool</string>
+  <key>CFBundleDisplayName</key><string>TiVoTool</string>
+  <key>CFBundleIdentifier</key><string>com.quatric.TiVoTool</string>
+  <key>CFBundleExecutable</key><string>TiVoTool</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>10.9</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>GPL-3.0-or-later. TiVo is a trademark of its owners.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>TiVo disk image or backup</string>
+      <key>CFBundleTypeExtensions</key><array><string>tbk</string><string>bak</string><string>vhd</string><string>img</string></array>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+    </dict>
+  </array>
+</dict>
+</plist>

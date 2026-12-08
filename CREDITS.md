@@ -40,3 +40,9 @@ authors worked out and documented. It would not exist without them. Thank you.
 
 TiVo and the TiVo logo are trademarks of their owners. TiVoTool is an independent project and is not
 affiliated with or endorsed by TiVo. The logo is used only to identify the platform the tool works with.
+
+## Sounds and artwork
+
+- The optional sound effects (off by default) are the TiVo interface sounds, packed as in
+  [GodModeWii](https://github.com/quatric/GodModeWii)'s `res/tivo.bin` (raw 32 kHz stereo PCM).
+- The logo is the TiVo 2011 logo from Wikimedia Commons (`TiVo_logo_2011_RGB.svg`), used only to identify the platform.

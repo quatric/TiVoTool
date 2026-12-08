@@ -62,17 +62,6 @@ void tt_print_credits(void)
          "  The TiVo name and logo belong to their owners; TiVoTool is not affiliated with TiVo.");
 }
 
-/* ------------------------------------------------------------------ sfx */
-static int g_sfx;
-void tt_sfx_enable(int on) { g_sfx = on; }
-int tt_sfx_enabled(void) { return g_sfx; }
-extern void tt_sfx_play_native(int id); /* tt_sfx_*.c per platform, optional */
-__attribute__((weak)) void tt_sfx_play_native(int id) { (void)id; }
-void tt_sfx(int id)
-{
-    if (g_sfx) tt_sfx_play_native(id);
-}
-
 /* -------------------------------------------------------------- discord */
 static int env_webhook(char *out, size_t n)
 {

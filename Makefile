@@ -3,7 +3,7 @@ CC        ?= cc
 UNAME_S   := $(shell uname -s)
 VERSION   ?= 0.0.0-dev
 BUILD     ?= build
-CFLAGS    += -O2 -Wall -Wextra -std=gnu11 -Isrc -DTT_VERSION=\"$(VERSION)\"
+CFLAGS    += -O2 -Wall -Wextra -std=gnu11 -Isrc -DTT_VERSION=\"$(VERSION)\" -DAPP_VERSION=\"$(VERSION)\"
 LDLIBS    += -lz
 
 ifeq ($(UNAME_S),Darwin)
@@ -27,6 +27,27 @@ CORE = tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_
 COREOBJ = $(CORE:%=$(BUILD)/%.o)
 
 all: $(BUILD)/tivotool
+
+ifeq ($(UNAME_S),Darwin)
+APP = $(BUILD)/TiVoTool.app
+all: app
+$(BUILD)/gui_mac.o: src/gui_mac.m src/tt.h src/updater.h | $(BUILD)
+	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
+$(BUILD)/updater_mac.o: src/updater_mac.m src/updater.h | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/updater.o: src/updater.c src/updater.h | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/TiVoTool-gui: $(COREOBJ) $(BUILD)/gui_mac.o $(BUILD)/updater.o $(BUILD)/updater_mac.o
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -framework Cocoa -framework CoreFoundation -framework Security -o $@
+app: $(APP)
+$(APP): $(BUILD)/TiVoTool-gui $(BUILD)/tivotool resources/Info.plist resources/AppIcon.icns resources/tivo.bin resources/tivo-logo.png
+	rm -rf $@ && mkdir -p $@/Contents/MacOS $@/Contents/Resources
+	cp $(BUILD)/TiVoTool-gui $@/Contents/MacOS/TiVoTool
+	cp $(BUILD)/tivotool $@/Contents/MacOS/tivotool-cli
+	cp resources/AppIcon.icns resources/tivo.bin resources/tivo-logo.png $@/Contents/Resources/
+	sed 's/@VERSION@/$(VERSION)/g' resources/Info.plist > $@/Contents/Info.plist
+	codesign --force --deep --sign - $@
+endif
 
 $(BUILD)/%.o: src/%.c src/tt.h src/tt_os.h src/tt_apm.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
