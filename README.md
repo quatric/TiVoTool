@@ -25,6 +25,8 @@ build/tivotool backup /dev/rdisk4 backup.tbk
 
 ## Status
 
+The raw-device path was exercised without a physical drive by attaching raw TiVo images as block devices (`hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount`): `verify`, `ls`, `mfsexpand --apply`, backup from the device and `restore --yes` onto a second device all round-trip with identical stream hashes. A physical drive may still behave differently (USB bridges, sector sizes), so back up first.
+
 Checked against 13 real MarioCube backups (Series 1, Series 2, DirecTV, Humax, Pioneer, Toshiba, TiVo HD and Roamio): all open, list and verify. One UK Series 1 backup omits the second MFS pair its volume list names; it opens as a partial volume set.
 
 `tivotool verify` checks volume header and zone map checksums on both 32-bit and 64-bit MFS (confirmed on real Series 1/2/3, TiVo HD and Roamio images). The Windows GUI starts and stays up under Wine; its window was not inspected.

@@ -146,7 +146,8 @@ static int open_v1(tt_bak *b, const uint8_t *h, char *err, size_t el)
 
     /* lay the disk out: boot sector, APM, then the partitions in order */
     int total_parts = 1 + (int)nparts + (int)nmfs; /* the map itself, raw partitions, MFS partitions */
-    int mapsec = total_parts;
+    int mapsec = 63; /* the standard TiVo partition map is 63 sectors, so MFS pairs can keep numbers like 10 to 13 */
+    if (total_parts > mapsec) mapsec = total_parts;
     uint64_t cur = 1 + (uint64_t)mapsec;
     cur = (cur + 63) & ~63ULL;
     vdisk *v = calloc(1, sizeof *v);
@@ -196,7 +197,19 @@ static int open_v1(tt_bak *b, const uint8_t *h, char *err, size_t el)
     }
     /* synthesize the partition map */
     uint8_t *apm = calloc(mapsec, 512);
-    tt_apm_build(tp, k, (b->flags & BF_PARTLSB) != 0, apm);
+    {   /* one slot per partition number: gaps (5 to 9 on a TiVo) become empty Apple_Free entries */
+        int maxn = 0;
+        for (int i = 0; i < k; i++) if (tp[i].num > maxn) maxn = tp[i].num;
+        tt_part *pad = calloc((size_t)maxn + 1, sizeof *pad);
+        for (int n = 1; n <= maxn; n++) {
+            tt_part *e = &pad[n - 1];
+            snprintf(e->name, 40, "Unused"); snprintf(e->type, 40, "Apple_Free");
+            e->num = n; e->start = cur; e->sectors = 0;
+            for (int i = 0; i < k; i++) if (tp[i].num == n) *e = tp[i];
+        }
+        tt_apm_build(pad, maxn, (b->flags & BF_PARTLSB) != 0, apm);
+        free(pad);
+    }
     v->own_mem[v->nmem++] = apm;
     vd_add(v, 512, (uint64_t)mapsec * 512, NULL, 0, apm);
 
