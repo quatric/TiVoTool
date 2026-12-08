@@ -1,0 +1,310 @@
+/* tivotool: command line front end. */
+#include "tt.h"
+#include "tt_os.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+static volatile int g_stop;
+static void on_sig(int s) { (void)s; g_stop = 1; }
+
+static void usage(void)
+{
+    fputs(
+        TT_NAME " " TT_VERSION " - TiVo disk, MFS and backup tool\n\n"
+        "usage: tivotool <command> [options]\n\n"
+        "  info <image>                      partitions, MFS and ext summary\n"
+        "  ls <image> [path]                 list files (paths start with /MFS or /<n>-<partition>)\n"
+        "  cat <image> <path>                write a file to stdout\n"
+        "  get <image> <path> [out]          copy a file or folder out of the image\n"
+        "  backup <disk> <out> [-f raw|vhd|tbk] [--swab|--no-swab]\n"
+        "                                    image a drive (device, raw, vhd, zip) to .img/.vhd/.tbk/.bak\n"
+        "  restore <in> <disk> [--yes] [--swab|--no-swab]\n"
+        "                                    write an image or .tbk/.bak onto a drive or file\n"
+        "  mfsexpand <image> [--apply]       show (or add) unused space as an extra MFS pair\n"
+        "  serve <image> [--port N] [--bind ADDR]   share the contents over HTTP\n"
+        "  mount <image> <dir>               FUSE mount (builds with FUSE only)\n"
+        "  decrypt <in.TiVo> <out> --mak KEY decrypt a downloaded .TiVo file to .ty\n"
+        "  view <file.ty>                    open with mobipeg (downloaded on first use)\n"
+        "  credits                           what this project is built on\n"
+        "  version\n",
+        stderr);
+}
+
+static void prog(void *ud, uint64_t done, uint64_t total)
+{
+    (void)ud;
+    static int last = -1;
+    int pct = total ? (int)(done * 100 / total) : 0;
+    if (pct != last) {
+        last = pct;
+        fprintf(stderr, "\r%3d%%", pct);
+        if (pct >= 100) fputc('\n', stderr);
+        fflush(stderr);
+    }
+}
+
+static tt_image *open_img(const char *p)
+{
+    char e[256] = "";
+    tt_image *im = tt_image_open(p, NULL, e, sizeof e);
+    if (!im) fprintf(stderr, "tivotool: %s: %s\n", p, e);
+    return im;
+}
+
+static int cmd_info(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    printf("%s\n%s\n\n", im->path, im->info);
+    tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
+    if (d) {
+        printf(" #  %-28s %-20s %12s %12s  kind\n", "name", "type", "start", "sectors");
+        for (int i = 0; i < d->nparts; i++) {
+            char sz[32];
+            tt_fmt_size(d->parts[i].sectors * 512, sz, sizeof sz);
+            printf("%2d  %-28s %-20s %12llu %12llu  %s (%s)\n", d->parts[i].num, d->parts[i].name, d->parts[i].type,
+                   (unsigned long long)d->parts[i].start, (unsigned long long)d->parts[i].sectors, tt_part_kind(&d->parts[i]), sz);
+        }
+    }
+    tt_dirent *top; int n;
+    if (!im->root->readdir(im->root, "/", &top, &n)) {
+        printf("\nmounted:");
+        for (int i = 0; i < n; i++) printf(" /%s", top[i].name);
+        printf("\n");
+        tt_dirents_free(top);
+    }
+    if (im->disk) {
+        char e[128];
+        tt_mfs *m = tt_mfs_open(im->disk, e, sizeof e);
+        if (m) {
+            const char *z[] = {"inode", "application", "media"};
+            printf("\nMFS: %s, %s endian, volumes: %s\n", tt_mfs_is64(m) ? "64-bit" : "32-bit", tt_mfs_lsb(m) ? "little" : "big", tt_mfs_volumes(m));
+            for (int t = 0; t < 3; t++) {
+                char a[32], b[32];
+                tt_fmt_size(tt_mfs_sectors(m, t) * 512, a, sizeof a);
+                tt_fmt_size(tt_mfs_free(m, t) * 512, b, sizeof b);
+                printf("  %-12s %10s total, %10s free\n", z[t], a, b);
+            }
+            tt_mfs_close(m);
+        }
+    }
+    tt_image_close(im);
+    return 0;
+}
+
+static int cmd_ls(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    const char *path = argc > 1 ? argv[1] : "/";
+    tt_dirent *d; int n;
+    if (im->root->readdir(im->root, path, &d, &n)) { fprintf(stderr, "tivotool: cannot list %s\n", path); tt_image_close(im); return 1; }
+    for (int i = 0; i < n; i++) {
+        char sz[32], when[32] = "-";
+        tt_fmt_size(d[i].size, sz, sizeof sz);
+        if (d[i].mtime) { time_t t = d[i].mtime; strftime(when, sizeof when, "%Y-%m-%d %H:%M", gmtime(&t)); }
+        printf("%c %10s  %s  %s%s\n", d[i].is_dir ? 'd' : '-', d[i].is_dir ? "" : sz, when, d[i].name, d[i].is_dir ? "/" : "");
+    }
+    tt_dirents_free(d);
+    tt_image_close(im);
+    return 0;
+}
+
+static int copy_file(tt_image *im, const char *path, FILE *out, uint64_t size)
+{
+    uint8_t *buf = malloc(1 << 20);
+    uint64_t off = 0;
+    while (off < size || size == 0) {
+        int64_t r = im->root->read(im->root, path, off, buf, 1 << 20);
+        if (r < 0) { free(buf); return -1; }
+        if (r == 0) break;
+        if (fwrite(buf, 1, (size_t)r, out) != (size_t)r) { free(buf); return -1; }
+        off += (uint64_t)r;
+        if (g_stop) break;
+    }
+    free(buf);
+    return 0;
+}
+
+static int cmd_cat(int argc, char **argv)
+{
+    if (argc < 2) { usage(); return 2; }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    tt_dirent st;
+    if (im->root->stat(im->root, argv[1], &st)) { fprintf(stderr, "tivotool: %s: not found\n", argv[1]); tt_image_close(im); return 1; }
+    int rc = copy_file(im, argv[1], stdout, st.size);
+    tt_image_close(im);
+    return rc ? 1 : 0;
+}
+
+#ifdef _WIN32
+#include <direct.h>
+#define MKDIR(p) _mkdir(p)
+#else
+#define MKDIR(p) mkdir(p, 0755)
+#endif
+
+static int get_tree(tt_image *im, const char *path, const char *out)
+{
+    tt_dirent st;
+    if (im->root->stat(im->root, path, &st)) return -1;
+    if (!st.is_dir) {
+        FILE *f = fopen(out, "wb");
+        if (!f) { fprintf(stderr, "tivotool: cannot create %s\n", out); return -1; }
+        fprintf(stderr, "%s\n", path);
+        int rc = copy_file(im, path, f, st.size);
+        fclose(f);
+        return rc;
+    }
+    MKDIR(out);
+    tt_dirent *d; int n;
+    if (im->root->readdir(im->root, path, &d, &n)) return -1;
+    int rc = 0;
+    for (int i = 0; i < n && !g_stop; i++) {
+        char sp[2048], dp[2048];
+        snprintf(sp, sizeof sp, "%s%s%s", path, strcmp(path, "/") ? "/" : "", d[i].name);
+        snprintf(dp, sizeof dp, "%s/%s", out, d[i].name);
+        if (get_tree(im, sp, dp)) rc = -1;
+    }
+    tt_dirents_free(d);
+    return rc;
+}
+
+static int cmd_get(int argc, char **argv)
+{
+    if (argc < 2) { usage(); return 2; }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    const char *base = strrchr(argv[1], '/');
+    const char *out = argc > 2 ? argv[2] : (base && base[1] ? base + 1 : "out");
+    int rc = get_tree(im, argv[1], out);
+    tt_image_close(im);
+    return rc ? 1 : 0;
+}
+
+static int copy_opts(int argc, char **argv, int first, tt_copy_opts *o)
+{
+    memset(o, 0, sizeof *o);
+    o->swab_out = -1;
+    o->level = 6;
+    o->progress = prog;
+    o->cancel = &g_stop;
+    for (int i = first; i < argc; i++) {
+        if (!strcmp(argv[i], "--swab")) o->swab_out = 1;
+        else if (!strcmp(argv[i], "--no-swab")) o->swab_out = 0;
+        else if (!strcmp(argv[i], "--yes")) o->force = 1;
+        else if (!strcmp(argv[i], "-f") && i + 1 < argc) {
+            i++;
+            o->fmt = !strcmp(argv[i], "vhd") ? TT_OUT_VHD : !strcmp(argv[i], "tbk") ? TT_OUT_TBK : !strcmp(argv[i], "bak") ? TT_OUT_BAK : TT_OUT_RAW;
+        } else if (!strcmp(argv[i], "-z") && i + 1 < argc) o->level = atoi(argv[++i]);
+        else { fprintf(stderr, "tivotool: unknown option %s\n", argv[i]); return -1; }
+    }
+    return 0;
+}
+
+static int cmd_backup(int argc, char **argv)
+{
+    if (argc < 2) { usage(); return 2; }
+    tt_copy_opts o;
+    if (copy_opts(argc, argv, 2, &o)) return 2;
+    char e[256] = "";
+    int rc = tt_backup(argv[0], argv[1], &o, e, sizeof e);
+    if (rc) fprintf(stderr, "tivotool: backup failed: %s\n", e);
+    return rc ? 1 : 0;
+}
+static int cmd_restore(int argc, char **argv)
+{
+    if (argc < 2) { usage(); return 2; }
+    tt_copy_opts o;
+    if (copy_opts(argc, argv, 2, &o)) return 2;
+    char e[256] = "";
+    int rc = tt_restore(argv[0], argv[1], &o, e, sizeof e);
+    if (rc) fprintf(stderr, "tivotool: restore failed: %s\n", e);
+    return rc ? 1 : 0;
+}
+
+static int cmd_mfsexpand(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    tt_disk *d;
+    char e[256] = "";
+    int apply = 0;
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--apply")) apply = 1;
+    d = tt_disk_open(argv[0], apply, NULL, e, sizeof e);
+    if (!d) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+    tt_expand_plan pl;
+    int rc = tt_mfs_expand_plan(d, &pl);
+    printf("%s\n", pl.msg);
+    if (!rc && apply) printf("--apply is not available yet: this build only plans the expansion\n");
+    tt_disk_close(d);
+    return rc ? 1 : 0;
+}
+
+static int cmd_serve(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    int port = 8080;
+    const char *bind = "127.0.0.1";
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--bind") && i + 1 < argc) bind = argv[++i];
+    }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    char e[200] = "";
+    fprintf(stderr, "serving %s on http://%s:%d/ (Ctrl-C to stop)\n", argv[0], bind, port);
+    int rc = tt_http_serve(im, port, bind, &g_stop, e, sizeof e);
+    if (rc) fprintf(stderr, "tivotool: %s\n", e);
+    tt_image_close(im);
+    return rc ? 1 : 0;
+}
+
+static int cmd_view(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    char e[256] = "";
+    if (tt_mobipeg_open(argv[0], e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+    return 0;
+}
+
+extern int tt_decrypt_main(int argc, char **argv);
+extern void tt_print_credits(void);
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) { usage(); return 2; }
+    signal(SIGINT, on_sig);
+    const char *c = argv[1];
+    argc -= 2; argv += 2;
+    if (!strcmp(c, "info")) return cmd_info(argc, argv);
+    if (!strcmp(c, "ls")) return cmd_ls(argc, argv);
+    if (!strcmp(c, "cat")) return cmd_cat(argc, argv);
+    if (!strcmp(c, "get")) return cmd_get(argc, argv);
+    if (!strcmp(c, "backup")) return cmd_backup(argc, argv);
+    if (!strcmp(c, "restore") || !strcmp(c, "convert")) return cmd_restore(argc, argv);
+    if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
+    if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
+    if (!strcmp(c, "view")) return cmd_view(argc, argv);
+    if (!strcmp(c, "decrypt")) return tt_decrypt_main(argc, argv);
+    if (!strcmp(c, "mount")) {
+        char *a[8] = {"tivotool"}; int n = 1;
+        for (int i = 0; i < argc && n < 7; i++) a[n++] = argv[i];
+        return tt_fuse_main(n, a);
+    }
+    if (!strcmp(c, "credits")) { tt_print_credits(); return 0; }
+    if (!strcmp(c, "version") || !strcmp(c, "--version")) { puts(TT_NAME " " TT_VERSION); return 0; }
+    usage();
+    return 2;
+}

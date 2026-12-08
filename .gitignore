@@ -1,0 +1,8 @@
+build/
+dist/
+*.o
+.env
+.env.local
+tivotool.local.conf
+reference/*
+!reference/NOTES-mfsr.md

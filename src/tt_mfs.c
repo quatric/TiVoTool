@@ -1,0 +1,551 @@
+/* MFS, the TiVo media file system: volume sets, zone maps, inodes, directories. */
+#include "tt.h"
+#include "tt_os.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MFS_FSID_HASH 0x106d9
+#define INODE_CHAINED 0x80000000u
+#define INODE_DATA 0x40000000u
+#define INODE_DATA2 0x2u
+#define MFS_MAGIC_OK 0xABBAFEEDu
+#define MFS_MAGIC_64BIT 0x40000000u
+#define VOL_ROUND 1024
+
+typedef struct { const tt_part *p; tt_disk *d; uint64_t start, sectors; } mvol;
+typedef struct { int type; uint64_t first, size, free; } mzone;
+
+struct tt_mfs {
+    int lsb, is64;
+    mvol vols[32]; int nvols;
+    uint64_t total;
+    char names[160];
+    mzone *zones; int nzones;
+    uint64_t zsize[3], zfree[3];
+    uint8_t hdr[512];
+    uint32_t root_fsid;
+    uint32_t inodes;
+    const tt_mfs_hooks *hk; void *hctx;
+    tt_disk **disks; int ndisks;
+};
+
+static uint16_t g16(const uint8_t *p, int le) { return le ? p[1] << 8 | p[0] : p[0] << 8 | p[1]; }
+static uint32_t g32(const uint8_t *p, int le) { return le ? (uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0] : (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+static uint64_t g64(const uint8_t *p, int le)
+{
+    /* MFS stores 64-bit sectors big-endian, or on LSB volumes as two little-endian words, hi word first in memory order swapped */
+    uint64_t a = g32(p, le), b = g32(p + 4, le);
+    if (!le) return a << 32 | b;
+    return b << 32 | a; /* little endian native */
+}
+static uint64_t gsec64(const uint8_t *p, int le)
+{
+    /* sectorswap64: on LSB the hi and lo halves are reversed relative to a plain LE u64 */
+    uint64_t v = g64(p, le);
+    if (le) v = v >> 32 | v << 32;
+    return v;
+}
+
+static int vol_read(tt_mfs *m, uint64_t sec, void *buf, size_t nsec)
+{
+    uint8_t *b = buf;
+    while (nsec) {
+        int i;
+        for (i = 0; i < m->nvols; i++) if (sec >= m->vols[i].start && sec < m->vols[i].start + m->vols[i].sectors) break;
+        if (i == m->nvols) return -1;
+        mvol *v = &m->vols[i];
+        uint64_t rel = sec - v->start, n = v->sectors - rel;
+        if (n > nsec) n = nsec;
+        if (tt_part_read(v->d, v->p, rel, b, (size_t)n)) return -1;
+        b += n * 512; sec += n; nsec -= (size_t)n;
+    }
+    return 0;
+}
+
+int tt_inode_parse(const uint8_t r[512], int le, int is64, tt_inode *o)
+{
+    (void)is64;
+    memset(o, 0, sizeof *o);
+    memcpy(o->raw, r, 512);
+    o->fsid = g32(r, le); o->refcount = g32(r + 4, le);
+    o->size = g32(r + 24, le); o->blocksize = g32(r + 28, le); o->blockused = g32(r + 32, le);
+    o->mtime = g32(r + 36, le); o->type = r[40];
+    o->flags = g32(r + 52, le); o->numblocks = g32(r + 56, le);
+    return 0;
+}
+
+uint64_t tt_inode_bytes(const tt_inode *in)
+{
+    if (in->type == 2 && !(in->flags & (INODE_DATA | INODE_DATA2))) return (uint64_t)in->blockused * in->blocksize;
+    return in->size;
+}
+
+static uint64_t inode_sector(tt_mfs *m, uint32_t n)
+{
+    uint64_t sec = (uint64_t)n * 2;
+    for (int i = 0; i < m->nzones; i++) {
+        if (m->zones[i].type != 0) continue;
+        if (sec < m->zones[i].size) return sec + m->zones[i].first;
+        sec -= m->zones[i].size;
+    }
+    return 0;
+}
+
+uint32_t tt_mfs_inode_count(tt_mfs *m) { return m->hk ? 0 : m->inodes; }
+
+int tt_mfs_inode_by_num(tt_mfs *m, uint32_t n, tt_inode *out)
+{
+    uint8_t b[512];
+    uint64_t s = inode_sector(m, n);
+    if (!s || vol_read(m, s, b, 1)) return -1;
+    return tt_inode_parse(b, m->lsb, m->is64, out);
+}
+
+int tt_mfs_inode(tt_mfs *m, uint32_t fsid, tt_inode *out)
+{
+    if (m->hk) return m->hk->inode(m->hctx, fsid, out);
+    if (!m->inodes) return -1;
+    uint32_t base = (uint32_t)((uint64_t)fsid * MFS_FSID_HASH) & (m->inodes - 1), n = base;
+    do {
+        if (tt_mfs_inode_by_num(m, n, out)) return -1;
+        if (out->fsid == fsid && out->refcount) return 0;
+        if (!(out->flags & INODE_CHAINED)) return -1;
+        n = (n + 1) % m->inodes;
+    } while (n != base);
+    return -1;
+}
+
+int tt_mfs_foreach_inode(tt_mfs *m, int (*cb)(const tt_inode *, void *), void *ud)
+{
+    if (m->hk) return m->hk->foreach ? m->hk->foreach(m->hctx, cb, ud) : -1;
+    /* walk the inode zones in big reads */
+    tt_inode in;
+    uint8_t *buf = malloc(512 * 2048);
+    if (!buf) return -1;
+    for (int i = 0; i < m->nzones; i++) {
+        if (m->zones[i].type != 0) continue;
+        for (uint64_t s = 0; s < m->zones[i].size; s += 2048) {
+            uint64_t n = m->zones[i].size - s < 2048 ? m->zones[i].size - s : 2048;
+            if (vol_read(m, m->zones[i].first + s, buf, (size_t)n)) { free(buf); return -1; }
+            for (uint64_t k = 0; k + 1 < n; k += 2) {
+                tt_inode_parse(buf + k * 512, m->lsb, m->is64, &in);
+                if (!in.fsid && !in.refcount) continue;
+                if (cb(&in, ud)) { free(buf); return 0; }
+            }
+        }
+    }
+    free(buf);
+    return 0;
+}
+
+int64_t tt_mfs_read(tt_mfs *m, const tt_inode *in, uint64_t off, void *buf, size_t n)
+{
+    if (m->hk) return m->hk->read(m->hctx, in, off, buf, n);
+    uint64_t total = tt_inode_bytes(in);
+    if (off >= total) return 0;
+    if (off + n > total) n = (size_t)(total - off);
+    uint8_t *out = buf;
+    size_t done = 0;
+    if (in->flags & (INODE_DATA | INODE_DATA2)) {
+        size_t sz = in->size > 512 - 0x3c ? 512 - 0x3c : in->size;
+        if (off >= sz) return 0;
+        if (off + n > sz) n = sz - (size_t)off;
+        memcpy(buf, in->raw + 0x3c + off, n);
+        return (int64_t)n;
+    }
+    uint64_t pos = 0; /* byte position at the start of the current run */
+    uint8_t *sec = malloc(512);
+    if (!sec) return -1;
+    for (uint32_t i = 0; i < in->numblocks && done < n; i++) {
+        uint64_t rs, rc;
+        if (m->is64) {
+            const uint8_t *e = in->raw + 0x3c + (size_t)i * 12;
+            if (0x3c + (size_t)(i + 1) * 12 > 512) break;
+            rs = gsec64(e, m->lsb); rc = g32(e + 8, m->lsb);
+        } else {
+            const uint8_t *e = in->raw + 0x3c + (size_t)i * 8;
+            if (0x3c + (size_t)(i + 1) * 8 > 512) break;
+            rs = g32(e, m->lsb); rc = g32(e + 4, m->lsb);
+        }
+        uint64_t rbytes = rc * 512;
+        if (off + done >= pos + rbytes) { pos += rbytes; continue; }
+        uint64_t within = off + done - pos;
+        while (within < rbytes && done < n) {
+            uint64_t s0 = rs + within / 512;
+            size_t head = (size_t)(within % 512);
+            size_t want = n - done;
+            if (head == 0 && want >= 512) {
+                uint64_t nsec = want / 512;
+                if (nsec > (rbytes - within) / 512) nsec = (rbytes - within) / 512;
+                if (nsec > 4096) nsec = 4096;
+                if (vol_read(m, s0, out + done, (size_t)nsec)) { free(sec); return done ? (int64_t)done : -1; }
+                done += (size_t)nsec * 512; within += nsec * 512;
+            } else {
+                if (vol_read(m, s0, sec, 1)) { free(sec); return done ? (int64_t)done : -1; }
+                size_t take = 512 - head;
+                if (take > want) take = want;
+                memcpy(out + done, sec + head, take);
+                done += take; within += take;
+            }
+        }
+        pos += rbytes;
+    }
+    free(sec);
+    return (int64_t)done;
+}
+
+/* ------------------------------------------------------------- directories */
+typedef struct { uint32_t fsid; int type; char name[TT_MAX_NAME]; } mdent;
+
+static int dir_read(tt_mfs *m, uint32_t fsid, mdent **out, int *count, int depth)
+{
+    tt_inode in;
+    *out = NULL; *count = 0;
+    if (depth > 4 || tt_mfs_inode(m, fsid, &in)) return -1;
+    if (in.type != 4) return -1;
+    uint64_t sz = tt_inode_bytes(&in);
+    if (sz < 4 || sz > (64u << 20)) return -1;
+    uint8_t *buf = malloc((size_t)((sz + 511) & ~511ULL) + 512);
+    if (!buf) return -1;
+    int64_t r = tt_mfs_read(m, &in, 0, buf, (size_t)sz);
+    if (r < 4) { free(buf); return -1; }
+    int le = m->lsb;
+    uint32_t dsize = g16(buf, le), dflags = g16(buf + 2, le);
+    if (dsize > r) dsize = (uint32_t)r;
+    int cap = 16, n = 0;
+    mdent *e = malloc(cap * sizeof *e);
+    uint32_t p = 4;
+    while (p + 8 <= dsize) {
+        const uint8_t *s = buf + p + 4;
+        unsigned elen = s[0];
+        if (elen < 8) break;
+        if (n == cap) { cap *= 2; e = realloc(e, cap * sizeof *e); }
+        e[n].fsid = g32(buf + p, le);
+        e[n].type = s[1];
+        size_t nl = strnlen((const char *)s + 2, elen > 6 ? elen - 6 : 0);
+        if (nl >= TT_MAX_NAME) nl = TT_MAX_NAME - 1;
+        memcpy(e[n].name, s + 2, nl); e[n].name[nl] = 0;
+        n++;
+        p += (elen + 3) & ~3u;
+    }
+    free(buf);
+    if (dflags == 0x200) { /* meta directory: concatenation of the directories it lists */
+        mdent *all = NULL; int na = 0;
+        for (int i = 0; i < n; i++) {
+            if (e[i].type != 4) continue;
+            mdent *sub; int ns;
+            if (dir_read(m, e[i].fsid, &sub, &ns, depth + 1) || !ns) continue;
+            all = realloc(all, (na + ns) * sizeof *all);
+            memcpy(all + na, sub, ns * sizeof *sub);
+            na += ns; free(sub);
+        }
+        free(e);
+        *out = all; *count = na;
+        return 0;
+    }
+    *out = e; *count = n;
+    return 0;
+}
+
+uint32_t tt_mfs_resolve(tt_mfs *m, const char *path)
+{
+    if (path[0] != '/') return (uint32_t)atoi(path);
+    uint32_t fsid = m->root_fsid ? m->root_fsid : 1;
+    char *dup = strdup(path), *save = NULL;
+    for (char *tok = strtok_r(dup, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
+        mdent *d; int n;
+        if (dir_read(m, fsid, &d, &n, 0)) { free(dup); return 0; }
+        int i;
+        for (i = 0; i < n; i++) if (!strcmp(d[i].name, tok)) break;
+        if (i == n) { free(d); free(dup); return 0; }
+        fsid = d[i].fsid;
+        int type = d[i].type;
+        free(d);
+        if (type != 4 && strtok_r(NULL, "/", &save)) { free(dup); return 0; }
+    }
+    free(dup);
+    return fsid;
+}
+
+/* ------------------------------------------------------------- fs adapter */
+void tt_dirents_free(tt_dirent *d) { free(d); }
+
+static int is_streams_path(const char *p) { return !strncmp(p, "/@streams", 9) && (p[9] == 0 || p[9] == '/'); }
+
+typedef struct { tt_dirent *v; int n, cap; tt_mfs *m; } slist;
+static int stream_cb(const tt_inode *in, void *ud)
+{
+    slist *l = ud;
+    if (in->type != 2 || !in->refcount) return 0;
+    uint64_t sz = tt_inode_bytes(in);
+    if (sz < 65536) return 0;
+    if (l->n == l->cap) { l->cap = l->cap ? l->cap * 2 : 64; l->v = realloc(l->v, l->cap * sizeof *l->v); }
+    tt_dirent *e = &l->v[l->n++];
+    memset(e, 0, sizeof *e);
+    char title[160];
+    if (!tt_mfs_recording_title(l->m, in->fsid, title, sizeof title)) snprintf(e->name, sizeof e->name, "%s [%u].ty", title, in->fsid);
+    else snprintf(e->name, sizeof e->name, "%u.ty", in->fsid);
+    for (char *c = e->name; *c; c++) if (*c == '/' || *c == ':') *c = '-';
+    e->size = sz; e->id = in->fsid; e->kind = 2; e->mtime = in->mtime;
+    return 0;
+}
+
+static uint32_t stream_fsid_from_name(const char *name)
+{
+    const char *b = strrchr(name, '[');
+    if (b) return (uint32_t)strtoul(b + 1, NULL, 10);
+    return (uint32_t)strtoul(name, NULL, 10);
+}
+
+static int mfs_fs_readdir(tt_fs *f, const char *path, tt_dirent **out, int *n)
+{
+    tt_mfs *m = f->p;
+    *out = NULL; *n = 0;
+    if (!strcmp(path, "/@streams") || !strcmp(path, "/@streams/")) {
+        slist l = {0}; l.m = m;
+        tt_mfs_foreach_inode(m, stream_cb, &l);
+        *out = l.v; *n = l.n;
+        return 0;
+    }
+    uint32_t fsid = strcmp(path, "/") ? tt_mfs_resolve(m, path) : (m->root_fsid ? m->root_fsid : 1);
+    if (!fsid) return -1;
+    mdent *d; int cnt;
+    if (dir_read(m, fsid, &d, &cnt, 0)) return -1;
+    int extra = !strcmp(path, "/") ? 1 : 0;
+    tt_dirent *o = calloc(cnt + extra + 1, sizeof *o);
+    int k = 0;
+    if (extra) { snprintf(o[k].name, sizeof o[k].name, "@streams"); o[k].is_dir = 1; o[k].kind = 4; k++; }
+    for (int i = 0; i < cnt; i++) {
+        tt_inode in;
+        snprintf(o[k].name, sizeof o[k].name, "%s", d[i].name);
+        o[k].id = d[i].fsid; o[k].kind = d[i].type;
+        o[k].is_dir = d[i].type == 4;
+        if (!tt_mfs_inode(m, d[i].fsid, &in)) { o[k].size = tt_inode_bytes(&in); o[k].mtime = in.mtime; }
+        k++;
+    }
+    free(d);
+    *out = o; *n = k;
+    return 0;
+}
+
+static int mfs_fs_stat(tt_fs *f, const char *path, tt_dirent *o)
+{
+    tt_mfs *m = f->p;
+    memset(o, 0, sizeof *o);
+    if (!strcmp(path, "/") || !strcmp(path, "/@streams")) { o->is_dir = 1; o->kind = 4; snprintf(o->name, sizeof o->name, "%s", path + 1); return 0; }
+    if (is_streams_path(path)) {
+        uint32_t id = stream_fsid_from_name(path + 10);
+        tt_inode in;
+        if (!id || tt_mfs_inode(m, id, &in) || in.type != 2) return -1;
+        o->id = id; o->kind = 2; o->size = tt_inode_bytes(&in); o->mtime = in.mtime;
+        snprintf(o->name, sizeof o->name, "%s", path + 10);
+        return 0;
+    }
+    uint32_t fsid = tt_mfs_resolve(m, path);
+    tt_inode in;
+    if (!fsid || tt_mfs_inode(m, fsid, &in)) return -1;
+    const char *b = strrchr(path, '/');
+    snprintf(o->name, sizeof o->name, "%s", b ? b + 1 : path);
+    o->id = fsid; o->kind = in.type; o->is_dir = in.type == 4; o->size = tt_inode_bytes(&in); o->mtime = in.mtime;
+    return 0;
+}
+
+static int64_t mfs_fs_read(tt_fs *f, const char *path, uint64_t off, void *buf, size_t n)
+{
+    tt_mfs *m = f->p;
+    tt_inode in;
+    uint32_t fsid = is_streams_path(path) ? stream_fsid_from_name(path + 10) : tt_mfs_resolve(m, path);
+    if (!fsid || tt_mfs_inode(m, fsid, &in)) return -1;
+    return tt_mfs_read(m, &in, off, buf, n);
+}
+
+static void mfs_fs_cl(tt_fs *f)
+{
+    if (f->label[0] == '*') tt_mfs_close(f->p); /* owned */
+}
+
+tt_fs *tt_mfs_fs(tt_mfs *m, int own)
+{
+    tt_fs *f = calloc(1, sizeof *f);
+    snprintf(f->kind, sizeof f->kind, "mfs");
+    snprintf(f->label, sizeof f->label, "%sMFS", own ? "*" : "");
+    f->p = m; f->readdir = mfs_fs_readdir; f->stat = mfs_fs_stat; f->read = mfs_fs_read; f->cl = mfs_fs_cl;
+    return f;
+}
+
+/* ------------------------------------------------------------- opening */
+static int parse_zone_chain(tt_mfs *m, char *err, size_t el)
+{
+    int le = m->lsb;
+    uint64_t sec, bak, len;
+    const uint8_t *h = m->hdr;
+    /* zone map pointer inside the volume header (volume_header_32 / _64 in mfstools) */
+    if (m->is64) { sec = g64(h + 0xd0, le); bak = g64(h + 0xd8, le); len = g64(h + 0xe0, le); }
+    else { sec = g32(h + 0xc4, le); bak = g32(h + 0xc8, le); len = g32(h + 0xcc, le); }
+    int guard = 0;
+    while (sec && len && len < 4096 && guard++ < 256) {
+        uint8_t *z = malloc((size_t)len * 512);
+        if (!z) return -1;
+        if (vol_read(m, sec, z, (size_t)len)) {
+            if (!bak || bak == 0xdeadbeef || vol_read(m, bak, z, (size_t)len)) { free(z); snprintf(err, el, "zone map unreadable"); return -1; }
+        }
+        mzone zn;
+        uint64_t nsec, nbak, nlen;
+        if (m->is64) { /* packed zone_header_64 */
+            nsec = g64(z + 16, le); nbak = g64(z + 24, le);
+            zn.first = g64(z + 40, le); zn.size = g64(z + 56, le); zn.free = g64(z + 64, le);
+            nlen = g32(z + 72, le);
+            zn.type = (int)g32(z + 92, le);
+        } else {
+            nsec = g32(z + 12, le); nbak = g32(z + 16, le); nlen = g32(z + 20, le);
+            zn.type = (int)g32(z + 32, le);
+            zn.first = g32(z + 44, le); zn.size = g32(z + 52, le); zn.free = g32(z + 60, le);
+        }
+        free(z);
+        if (zn.type < 0 || zn.type > 2) { snprintf(err, el, "bad zone map type %d", zn.type); return -1; }
+        m->zones = realloc(m->zones, (m->nzones + 1) * sizeof *m->zones);
+        m->zones[m->nzones++] = zn;
+        m->zsize[zn.type] += zn.size; m->zfree[zn.type] += zn.free;
+        sec = nsec; bak = nbak; len = nlen;
+        if (bak == 0xdeadbeef) break;
+    }
+    m->inodes = (uint32_t)(m->zsize[0] / 2);
+    if (!m->nzones) { snprintf(err, el, "no zone maps"); return -1; }
+    return 0;
+}
+
+static const tt_part *find_part_by_num(tt_disk *d, int num)
+{
+    for (int i = 0; i < d->nparts; i++) if (d->parts[i].num == num) return &d->parts[i];
+    return NULL;
+}
+
+tt_mfs *tt_mfs_open_disks(tt_disk **disks, int nd, char *err, size_t el)
+{
+    if (!nd || !disks[0]) return NULL;
+    tt_disk *d0 = disks[0];
+    tt_mfs *m = calloc(1, sizeof *m);
+    m->disks = disks; m->ndisks = nd;
+    const tt_part *first = NULL;
+    for (int i = 0; i < d0->nparts; i++) if (!strcmp(d0->parts[i].type, "MFS")) { first = &d0->parts[i]; break; }
+    if (!first) { snprintf(err, el, "no MFS partitions on this disk"); free(m); return NULL; }
+    m->vols[0].p = first; m->vols[0].d = d0; m->vols[0].start = 0;
+    m->vols[0].sectors = first->sectors & ~(uint64_t)(VOL_ROUND - 1);
+    m->nvols = 1;
+    if (!m->vols[0].sectors) { snprintf(err, el, "MFS partition too small"); free(m); return NULL; }
+    if (vol_read(m, 0, m->hdr, 1)) { snprintf(err, el, "cannot read MFS volume header"); free(m); return NULL; }
+    uint32_t a = g32(m->hdr, 0), b = g32(m->hdr + 4, 0);
+    uint32_t magic;
+    /* mfsLSB detection from mfstools: one of the first two words is zero (state) */
+    if (a || b) {
+        if (a && !b) { /* big endian: state first, magic second? mfstools: magicLSB!=0 && magicMSB==0 -> LSB */ m->lsb = 1; magic = g32(m->hdr, 1); }
+        else if (!a && b) { m->lsb = 0; magic = g32(m->hdr + 4, 0); }
+        else { snprintf(err, el, "unexpected MFS header state/magic %08x %08x", a, b); free(m); return NULL; }
+    } else { snprintf(err, el, "blank MFS volume header"); free(m); return NULL; }
+    m->is64 = (magic & MFS_MAGIC_64BIT) != 0;
+    uint32_t base = magic & ~MFS_MAGIC_64BIT;
+    if (base != MFS_MAGIC_OK && base != 0x37353033 && base != 0x37353134 && base != 0x37353135 && base != 0x37353136) {
+        snprintf(err, el, "not an MFS volume (magic %08x)", magic); free(m); return NULL;
+    }
+    m->root_fsid = g32(m->hdr + 0x10, m->lsb);
+    const char *names = (const char *)m->hdr + 0x24;
+    snprintf(m->names, sizeof m->names, "%.131s", names);
+    /* attach the rest of the volume set */
+    const char *p = names + strcspn(names, " \t\r\n");
+    p += strspn(p, " \t\r\n");
+    uint64_t cum = m->vols[0].sectors;
+    while (*p && m->nvols < 32) {
+        int ds = -1, num = 0;
+        if (!strncmp(p, "/dev/hd", 7) || !strncmp(p, "/dev/sd", 7)) {
+            ds = p[7] - 'a';
+            if (ds == 2) ds = 1; /* mfstools maps hdc to the second drive */
+            num = atoi(p + 8);
+        }
+        if (ds < 0 || ds >= nd || !disks[ds]) { snprintf(err, el, "volume set needs another drive (%.*s): pass its image too", (int)strcspn(p, " \t\r\n"), p); free(m); return NULL; }
+        const tt_part *pp = find_part_by_num(disks[ds], num);
+        if (!pp) { snprintf(err, el, "partition %d missing on drive %c", num, 'a' + ds); free(m); return NULL; }
+        mvol *v = &m->vols[m->nvols++];
+        v->p = pp; v->d = disks[ds]; v->start = cum; v->sectors = pp->sectors & ~(uint64_t)(VOL_ROUND - 1);
+        cum += v->sectors;
+        p += strcspn(p, " \t\r\n");
+        p += strspn(p, " \t\r\n");
+    }
+    m->total = cum;
+    if (parse_zone_chain(m, err, el)) { tt_mfs_close(m); return NULL; }
+    return m;
+}
+
+tt_mfs *tt_mfs_open(tt_disk *d, char *err, size_t el)
+{
+    static tt_disk *one[1];
+    one[0] = d;
+    return tt_mfs_open_disks(one, 1, err, el);
+}
+
+tt_mfs *tt_mfs_open_hooks(const tt_mfs_hooks *h, void *ctx)
+{
+    tt_mfs *m = calloc(1, sizeof *m);
+    m->hk = h; m->hctx = ctx; m->lsb = h->lsb; m->is64 = h->is64; m->root_fsid = 1;
+    return m;
+}
+
+void tt_mfs_close(tt_mfs *m)
+{
+    if (!m) return;
+    free(m->zones);
+    free(m);
+}
+int tt_mfs_is64(tt_mfs *m) { return m->is64; }
+int tt_mfs_lsb(tt_mfs *m) { return m->lsb; }
+uint64_t tt_mfs_sectors(tt_mfs *m, int t) { return t >= 0 && t < 3 ? m->zsize[t] : 0; }
+uint64_t tt_mfs_free(tt_mfs *m, int t) { return t >= 0 && t < 3 ? m->zfree[t] : 0; }
+const char *tt_mfs_volumes(tt_mfs *m) { return m->names; }
+
+/* Recording titles need the MFS schema; until that is decoded the stream id is the name. */
+int tt_mfs_recording_title(tt_mfs *m, uint32_t fsid, char *title, size_t n)
+{
+    (void)m; (void)fsid; (void)title; (void)n;
+    return -1;
+}
+int tt_mfs_dump_object(tt_mfs *m, uint32_t fsid, char *out, size_t n)
+{
+    (void)m; (void)fsid; if (n) out[0] = 0;
+    return -1;
+}
+
+int tt_mfs_nzones(tt_mfs *m) { return m->nzones; }
+int tt_mfs_zone_info(tt_mfs *m, int i, int *type, uint64_t *first, uint64_t *size, uint64_t *fr)
+{
+    if (i < 0 || i >= m->nzones) return -1;
+    *type = m->zones[i].type; *first = m->zones[i].first; *size = m->zones[i].size; *fr = m->zones[i].free;
+    return 0;
+}
+uint64_t tt_mfs_total_sectors(tt_mfs *m) { return m->total; }
+int tt_mfs_nvols(tt_mfs *m) { return m->nvols; }
+int tt_mfs_vol_info(tt_mfs *m, int i, int *partno, uint64_t *start, uint64_t *sectors)
+{
+    if (i < 0 || i >= m->nvols) return -1;
+    *partno = m->vols[i].p->num; *start = m->vols[i].start; *sectors = m->vols[i].sectors;
+    return 0;
+}
+int tt_mfs_runs(tt_mfs *m, const tt_inode *in, int (*cb)(uint64_t, uint64_t, void *), void *ud)
+{
+    if (m->hk || (in->flags & (INODE_DATA | INODE_DATA2))) return 0;
+    for (uint32_t i = 0; i < in->numblocks; i++) {
+        uint64_t rs, rc;
+        if (m->is64) {
+            if (0x3c + (size_t)(i + 1) * 12 > 512) break;
+            const uint8_t *e = in->raw + 0x3c + (size_t)i * 12;
+            rs = gsec64(e, m->lsb); rc = g32(e + 8, m->lsb);
+        } else {
+            if (0x3c + (size_t)(i + 1) * 8 > 512) break;
+            const uint8_t *e = in->raw + 0x3c + (size_t)i * 8;
+            rs = g32(e, m->lsb); rc = g32(e + 4, m->lsb);
+        }
+        if (cb(rs, rc, ud)) return 1;
+    }
+    return 0;
+}

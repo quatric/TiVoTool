@@ -1,0 +1,33 @@
+# TiVoTool
+
+Back up, restore, browse and serve TiVo drives and images, in one small cross-platform C program.
+
+- **Images:** raw drive images, byte-swapped Series 1 dumps (`dd conv=swab`), `.vhd` (fixed and dynamic), `.zip`, `.gz`,
+  mfstools `.bak`/`.tbk` (v1 and v3, zlib, either byte order).
+- **File systems:** MFS (32-bit and 64-bit, big and little endian, multi-drive volume sets) and ext2/3/4 partitions.
+- **Backup / restore:** drive or image to raw `.img`, `.vhd` or an mfstools `.tbk`/`.bak`; and back again.
+  Byte swapping is detected and preserved.
+- **Explore:** list and extract files straight from the MFS inside any of the above, without restoring.
+  Recording streams show under `/MFS/@streams`.
+- **Serve:** `tivotool serve` shares the image contents over HTTP with range requests.
+- **FUSE:** `tivotool mount` (build with `make FUSE=1`).
+- **View recordings:** `tivotool view file.ty` downloads the newest [mobipeg](https://github.com/quatric/mobipeg) on first
+  use (checksum verified) and opens the file.
+- Discord Rich Presence, optional sound effects (off by default).
+
+```
+make            # macOS: Universal 2 (10.9+); Linux: native
+make test       # round-trip tests on a synthetic TiVo disk
+build/tivotool info disk.img
+build/tivotool ls "Series 1.tbk" /MFS
+build/tivotool backup /dev/rdisk4 backup.tbk
+```
+
+## Status
+
+Reading and imaging are tested against synthetic disks built by `tests/mkimage.c`. Real-world MFS, mfstools backups
+and Roamio-era images should be verified against your own drives before you rely on them for recovery.
+Not implemented yet: applying `mfsadd`/`mfsexpand` (planning works), `.TiVo` decryption, restoring v3 (TBK3)
+backups onto a disk, recording titles from the MFS object schema.
+
+See [CREDITS.md](CREDITS.md). TiVoTool is licensed GPL-3.0-or-later (see LICENSE).

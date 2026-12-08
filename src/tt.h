@@ -1,0 +1,210 @@
+/*
+ * TiVoTool core: image containers, Apple partition map, MFS, ext2/3/4,
+ * mfstools backups, a unified virtual file system, and helpers.
+ */
+#ifndef TT_H
+#define TT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifndef TT_VERSION
+#define TT_VERSION "0.0.0-dev"
+#endif
+#define TT_NAME "TiVoTool"
+
+/* ---------------------------------------------------------------- sources */
+/* A random-access byte source. rd returns 0 when all n bytes were read. */
+typedef struct tt_src tt_src;
+struct tt_src {
+    int64_t size; /* bytes; -1 unknown */
+    int (*rd)(tt_src *, uint64_t off, void *buf, size_t n);
+    int (*wr)(tt_src *, uint64_t off, const void *buf, size_t n); /* NULL if read-only */
+    void (*cl)(tt_src *);
+    void *p;
+    char desc[160];
+};
+
+int tt_read(tt_src *s, uint64_t off, void *buf, size_t n);
+int tt_write(tt_src *s, uint64_t off, const void *buf, size_t n);
+void tt_close(tt_src *s);
+
+tt_src *tt_src_file(const char *path, int rw);         /* regular file or raw device */
+tt_src *tt_src_create(const char *path, int64_t size); /* new/truncated file */
+tt_src *tt_src_swab(tt_src *under);                    /* 16-bit byte swap (dd conv=swab); takes ownership */
+tt_src *tt_src_slice(tt_src *under, uint64_t off, uint64_t len, int own);
+/* zlib stream (skip a 2 byte header), gzip, or raw deflate, readable at any offset. mode: 0 zlib 1 raw 2 gzip */
+tt_src *tt_src_inflate(tt_src *under, uint64_t start, uint64_t end, int mode, int64_t usize);
+tt_src *tt_src_vhd(tt_src *under);                      /* fixed or dynamic VHD; takes ownership */
+tt_src *tt_src_zip(tt_src *under, char *name, size_t nl); /* first entry of a ZIP (deflate or stored) */
+
+/* ------------------------------------------------------------ partitions */
+typedef struct {
+    int num;            /* 1-based map entry */
+    char name[40], type[40];
+    uint64_t start;     /* sectors */
+    uint64_t sectors;
+    int big;            /* TiVo 64-bit entry */
+} tt_part;
+
+typedef struct tt_disk {
+    tt_src *src;        /* the raw (de-swabbed) disk */
+    int swab;           /* source was byte-swapped */
+    int lsb;            /* partition map is little endian (Roamio+) */
+    tt_part *parts;
+    int nparts;
+    uint64_t sectors;
+    char fmt[48];       /* "raw", "vhd", "zip", ... */
+} tt_disk;
+
+tt_disk *tt_disk_open(const char *path, int rw, const char *cache, char *err, size_t el);
+tt_disk *tt_disk_from_src(tt_src *s, const char *fmt, char *err, size_t el);
+void tt_disk_close(tt_disk *d);
+int tt_apm_parse(tt_disk *d);
+/* partition-relative sector access */
+int tt_part_read(tt_disk *d, const tt_part *p, uint64_t sec, void *buf, size_t nsec);
+int tt_part_write(tt_disk *d, const tt_part *p, uint64_t sec, const void *buf, size_t nsec);
+const char *tt_part_kind(const tt_part *p); /* "MFS", "ext", "boot", "swap", "apm", "?" */
+
+/* ------------------------------------------------------------ virtual FS */
+#define TT_MAX_NAME 256
+typedef struct {
+    char name[TT_MAX_NAME];
+    int is_dir;
+    int kind;            /* MFS: 1 file 2 stream 4 dir 8 db; ext: 0 */
+    uint64_t size;
+    uint32_t id;         /* fsid or inode */
+    uint32_t mtime;
+} tt_dirent;
+
+typedef struct tt_fs tt_fs;
+struct tt_fs {
+    char kind[16];
+    char label[64];
+    int (*readdir)(tt_fs *, const char *path, tt_dirent **out, int *n);
+    int (*stat)(tt_fs *, const char *path, tt_dirent *out);
+    int64_t (*read)(tt_fs *, const char *path, uint64_t off, void *buf, size_t n);
+    void (*cl)(tt_fs *);
+    void *p;
+};
+void tt_dirents_free(tt_dirent *d);
+void tt_fs_close(tt_fs *f);
+
+/* ------------------------------------------------------------------ MFS */
+typedef struct tt_mfs tt_mfs;
+typedef struct {
+    uint32_t fsid, refcount, size, blocksize, blockused, mtime, flags, numblocks;
+    int type; /* 1 file 2 stream 4 dir 8 db */
+    uint64_t aux; /* backend private (v3 backups: stream offset) */
+    uint8_t raw[512];
+} tt_inode;
+
+/* Backends other than a mounted volume set (v3 backups) plug in here. */
+typedef struct {
+    int (*inode)(void *ctx, uint32_t fsid, tt_inode *out);
+    int64_t (*read)(void *ctx, const tt_inode *in, uint64_t off, void *buf, size_t n);
+    int (*foreach)(void *ctx, int (*cb)(const tt_inode *, void *), void *ud);
+    int lsb, is64;
+} tt_mfs_hooks;
+tt_mfs *tt_mfs_open_hooks(const tt_mfs_hooks *h, void *ctx);
+tt_mfs *tt_mfs_open_disks(tt_disk **d, int nd, char *err, size_t el);
+int tt_mfs_foreach_inode(tt_mfs *m, int (*cb)(const tt_inode *, void *), void *ud);
+int tt_inode_parse(const uint8_t raw[512], int lsb, int is64, tt_inode *out);
+
+tt_mfs *tt_mfs_open(tt_disk *d, char *err, size_t el);
+void tt_mfs_close(tt_mfs *m);
+int tt_mfs_is64(tt_mfs *m);
+int tt_mfs_lsb(tt_mfs *m);
+uint64_t tt_mfs_sectors(tt_mfs *m, int zone_type); /* 0 inode 1 app 2 media: total sectors */
+uint64_t tt_mfs_free(tt_mfs *m, int zone_type);
+const char *tt_mfs_volumes(tt_mfs *m);
+uint32_t tt_mfs_inode_count(tt_mfs *m);
+int tt_mfs_inode_by_num(tt_mfs *m, uint32_t n, tt_inode *out);
+int tt_mfs_inode(tt_mfs *m, uint32_t fsid, tt_inode *out);
+uint64_t tt_inode_bytes(const tt_inode *in);
+int64_t tt_mfs_read(tt_mfs *m, const tt_inode *in, uint64_t off, void *buf, size_t n);
+uint32_t tt_mfs_resolve(tt_mfs *m, const char *path);
+tt_fs *tt_mfs_fs(tt_mfs *m, int own);
+/* zones, volume set and data runs (for backups and expansion) */
+int tt_mfs_nzones(tt_mfs *m);
+int tt_mfs_zone_info(tt_mfs *m, int i, int *type, uint64_t *first, uint64_t *size, uint64_t *free_);
+uint64_t tt_mfs_total_sectors(tt_mfs *m);
+int tt_mfs_nvols(tt_mfs *m);
+int tt_mfs_vol_info(tt_mfs *m, int i, int *partno, uint64_t *start, uint64_t *sectors);
+int tt_mfs_runs(tt_mfs *m, const tt_inode *in, int (*cb)(uint64_t sector, uint64_t count, void *), void *ud);
+/* MFS object database (schema-less dump of attributes) */
+int tt_mfs_dump_object(tt_mfs *m, uint32_t fsid, char *out, size_t n);
+/* title/summary of a recording stream fsid, best effort; returns 0 if known */
+int tt_mfs_recording_title(tt_mfs *m, uint32_t stream_fsid, char *title, size_t n);
+
+/* mfsadd / mfsexpand planning and execution (writes only with commit=1) */
+typedef struct {
+    uint64_t app_sectors, media_sectors, free_sectors;
+    int can_expand;
+    char msg[256];
+} tt_expand_plan;
+int tt_mfs_expand_plan(tt_disk *d, tt_expand_plan *out);
+
+/* ---------------------------------------------------------------- ext2/3/4 */
+tt_fs *tt_ext_open(tt_disk *d, const tt_part *p, char *err, size_t el);
+
+/* ------------------------------------------------------------ backups */
+typedef struct tt_bak tt_bak;
+tt_bak *tt_bak_open(const char *path, const char *cache, char *err, size_t el);
+void tt_bak_close(tt_bak *b);
+int tt_bak_version(tt_bak *b); /* 1 or 3 */
+void tt_bak_info(tt_bak *b, char *out, size_t n);
+tt_disk *tt_bak_disk(tt_bak *b);  /* v1: reconstructed virtual disk; v3: NULL */
+tt_fs *tt_bak_mfs_fs(tt_bak *b);  /* explorable MFS (v1 via disk, v3 via inode index) */
+int tt_bak_extract_raw(tt_bak *b, const char *outpath, void (*prog)(void *, uint64_t, uint64_t), void *ud, char *err, size_t el);
+
+/* ------------------------------------------------------------ unified image */
+typedef struct tt_image {
+    char path[1024];
+    char fmt[48];
+    tt_disk *disk;
+    tt_bak *bak;
+    tt_fs *root;  /* merged: /MFS, /<ext partitions> */
+    char info[512];
+} tt_image;
+tt_image *tt_image_open(const char *path, const char *cache, char *err, size_t el);
+void tt_image_close(tt_image *i);
+
+/* ------------------------------------------------------------ imaging */
+typedef enum { TT_OUT_RAW, TT_OUT_VHD, TT_OUT_BAK, TT_OUT_TBK } tt_outfmt;
+typedef struct {
+    tt_outfmt fmt;
+    int swab_out;        /* write byte-swapped output: 1 yes, 0 no, -1 follow the source */
+    int force;           /* allow writing to a raw device */
+    int level;           /* zlib level for .bak/.tbk (default 6) */
+    int compress;        /* for raw output: zlib-compress is not offered; used for bak/tbk */
+    int swab_in;         /* force-treat the source as byte swapped */
+    void (*progress)(void *ud, uint64_t done, uint64_t total);
+    void *ud;
+    volatile int *cancel;
+} tt_copy_opts;
+/* Back up a source (raw device / raw image / vhd / zip) to a file. */
+int tt_backup(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el);
+/* Restore an image/backup onto a target file or device. */
+int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el);
+
+int tt_vhd_footer(uint64_t size, uint8_t out[512]);
+
+/* ------------------------------------------------------------ extras */
+int tt_http_serve(tt_image *img, int port, const char *bindaddr, volatile int *stop, char *err, size_t el);
+int tt_fuse_main(int argc, char **argv);
+void tt_fmt_size(uint64_t n, char *out, size_t sz);
+/* Discord Rich Presence + webhook (best effort, never fatal) */
+void tt_discord_presence(const char *state, const char *details);
+int tt_discord_webhook(const char *message);
+/* mobipeg (quatric/mobipeg) fetch for .ty viewing: returns 0 and the path of the binary */
+int tt_mobipeg_get(char *path, size_t n, char *err, size_t el);
+/* download if needed, then open file in mobipeg */
+int tt_mobipeg_open(const char *file, char *err, size_t el);
+/* sound effects (off by default) */
+enum { TT_SFX_CLICK, TT_SFX_OPEN, TT_SFX_DONE, TT_SFX_ERROR, TT_SFX_STARTUP, TT_SFX_COUNT };
+void tt_sfx_enable(int on);
+int tt_sfx_enabled(void);
+void tt_sfx(int id);
+
+#endif
