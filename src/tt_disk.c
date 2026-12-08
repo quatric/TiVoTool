@@ -87,13 +87,13 @@ tt_disk *tt_disk_from_src(tt_src *s, const char *fmt, char *err, size_t el)
             cur = z; snprintf(f, sizeof f, "gzip");
         }
     }
-    if (!strcmp(f, "raw")) {
+    if (strcmp(f, "vhd")) {
         unsigned char c[8];
         int isvhd = cur->size > 1024 && ((!tt_read(cur, cur->size - 512, c, 8) && !memcmp(c, "conectix", 8)) || (!tt_read(cur, 0, c, 8) && !memcmp(c, "conectix", 8)));
         if (isvhd) {
             tt_src *v = tt_src_vhd(cur);
             if (!v) { seterr(err, el, "unsupported VHD (differencing disks are not supported)"); tt_close(cur); return NULL; }
-            cur = v; snprintf(f, sizeof f, "vhd");
+            cur = v; snprintf(f, sizeof f, "%s", !strcmp(f, "raw") ? "vhd" : "vhd in zip/gzip");
         }
     }
     int swab = 0, lsb = 0, big = 0;

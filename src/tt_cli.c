@@ -269,6 +269,7 @@ static int cmd_verify(int argc, char **argv)
     if (!m) { fprintf(stderr, "tivotool: %s\n", e); tt_image_close(im); return 1; }
     int bad = tt_mfs_verify(m, msg, sizeof msg);
     printf("%s\n", msg);
+    if (argc > 1 && !strcmp(argv[1], "--zones")) { int b2 = tt_mfs_zone_selftest(m, msg, sizeof msg); printf("%s\n", msg); if (b2 > 0) bad = b2; }
     tt_mfs_close(m);
     tt_image_close(im);
     return bad ? 1 : 0;

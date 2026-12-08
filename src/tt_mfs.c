@@ -630,7 +630,7 @@ static int zone_map_bytes(unsigned blocks)
     while ((1u << order) < blocks) order++;
     order++;
     int size = 4 + 28 + ZH32_SIZE;
-    size += (16 + 8) * order; /* mfstools sizes it with a host pointer: 8 bytes on 64-bit hosts */
+    size += (16 + 8) * order; /* as mfstools: sizeof(bitmap_header)+sizeof(pointer) on a 64-bit host; never smaller than needed */
     for (int o = order; o--;) size += (((1 << o) + 57) / 32) * 4;
     return size;
 }
@@ -747,4 +747,38 @@ out:
     free(lastz); free(newz);
     tt_mfs_close(m);
     return rc;
+}
+
+/* Rebuild each real zone map's layout with new_zone_map and compare everything except allocation state. */
+int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n)
+{
+    if (m->is64 || m->lsb) { snprintf(msg, n, "only for 32-bit big-endian volumes"); return -1; }
+    uint64_t sec = g32(m->hdr + 0xc4, 0), len = g32(m->hdr + 0xcc, 0);
+    int idx = 0, bad = 0;
+    while (sec && len && len < 4096 && idx < 256) {
+        uint8_t *z = malloc((size_t)len * 512), *g = malloc((size_t)len * 512 + 4096);
+        if (vol_read(m, sec, z, (size_t)len)) { free(z); free(g); return -1; }
+        uint32_t minalloc = g32(z + 56, 0), size = g32(z + 52, 0), type = g32(z + 32, 0), first = g32(z + 44, 0);
+        uint32_t order = g32(z + 68, 0);
+        uint32_t base = g32(z + ZH32_SIZE, 0) - (ZH32_SIZE + order * 4);
+        uint32_t want = (uint32_t)zone_map_bytes(size / minalloc);
+        int ok = (want + 511) / 512 >= (uint32_t)len;
+                new_zone_map(g, (int)len, g32(z, 0), g32(z + 4, 0), first, size, minalloc, type, g32(z + 36, 0), base, 0);
+        /* header words 0..11 except next ptrs (12..28), checksum (40), last (48 is derived: ok), free (60) */
+        for (int off = 0; off < ZH32_SIZE + 4 * (int)order && ok; off += 4) {
+            if ((off >= 12 && off < 32) || off == 40 || off == 60) continue;
+            if (memcmp(z + off, g + off, 4)) { ok = 0; fprintf(stderr, "zone %d: header word at %d differs\n", idx, off); }
+        }
+        /* bitmap headers: nbits and nints must match */
+        uint32_t o = ZH32_SIZE + order * 4;
+        for (uint32_t i = 0; i < order && ok; i++) {
+            if (memcmp(z + o, g + o, 4) || memcmp(z + o + 12, g + o + 12, 4)) { ok = 0; fprintf(stderr, "zone %d bitmap %u layout differs\n", idx, i); }
+            o += 16 + ((g32(z + o, 0) + 57) / 32) * 4;
+        }
+        if (!ok) bad++;
+        sec = g32(z + 12, 0); len = g32(z + 20, 0);
+        free(z); free(g); idx++;
+    }
+    snprintf(msg, n, "%d zone maps rebuilt, %d with a different layout", idx, bad);
+    return bad;
 }
