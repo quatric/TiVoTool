@@ -354,6 +354,184 @@ static GtkWidget *btn(GtkWidget *box, const char *t, GCallback cb)
     return b;
 }
 
+
+/* ---- TiVo window: find, remote keys, Now Playing + download, HMO share (untested: GTK was not available to compile against) */
+static GtkWidget *tv_win, *tv_ip, *tv_mak, *tv_msg, *tv_tree, *tv_hmo;
+static GtkListStore *tv_store;
+static tt_np_item *tv_items;
+static int tv_n;
+static volatile int tv_hmostop, tv_hmoon;
+static char tv_dir[1024];
+typedef struct { char ip[64], mak[64], k[32], url[512], out[1024], msg[400]; tt_np_item *it; int n; } tvjob;
+static gboolean tv_say_idle(gpointer p) { tvjob *j = p; gtk_label_set_text(GTK_LABEL(tv_msg), j->msg); if (j->k[0] == '@') gtk_entry_set_text(GTK_ENTRY(tv_ip), j->ip); g_free(j); return FALSE; }
+static void tv_say(const char *m, const char *ip) { tvjob *j = g_new0(tvjob, 1); snprintf(j->msg, sizeof j->msg, "%s", m); if (ip) { snprintf(j->ip, sizeof j->ip, "%s", ip); j->k[0] = '@'; } g_idle_add(tv_say_idle, j); }
+static gboolean tv_list_idle(gpointer p)
+{
+    tvjob *j = p;
+    free(tv_items); tv_items = j->it; tv_n = j->n;
+    gtk_list_store_clear(tv_store);
+    for (int i = 0; i < tv_n; i++) {
+        char t[400], sz[32];
+        snprintf(t, sizeof t, "%s%s%s", tv_items[i].title, tv_items[i].episode[0] ? " - " : "", tv_items[i].episode);
+        tt_fmt_size(tv_items[i].size, sz, sizeof sz);
+        GtkTreeIter it;
+        gtk_list_store_append(tv_store, &it);
+        gtk_list_store_set(tv_store, &it, 0, tv_items[i].date, 1, t, 2, sz, 3, (int)(tv_items[i].secs / 60), -1);
+    }
+    snprintf(j->msg, sizeof j->msg, "%d recordings. Select one and press Download.", tv_n);
+    gtk_label_set_text(GTK_LABEL(tv_msg), j->msg);
+    g_free(j);
+    return FALSE;
+}
+static gpointer tv_find_main(gpointer u)
+{
+    (void)u;
+    tt_tivo t[16];
+    int n = tt_tivo_discover(t, 16, 4000);
+    if (n <= 0) { tv_say("No TiVo answered; type its address from its network settings.", NULL); return NULL; }
+    char b[200]; snprintf(b, sizeof b, "Found %s (%s) at %s", t[0].name, t[0].platform, t[0].ip);
+    tv_say(b, t[0].ip);
+    return NULL;
+}
+static gpointer tv_key_main(gpointer p)
+{
+    tvjob *j = p; char e[300] = "", b[340];
+    const char *keys[1] = {j->k};
+    int rc = tt_tivo_remote_legacy(j->ip, keys, 1, 50, e, sizeof e);
+    snprintf(b, sizeof b, rc ? "%s" : "Sent %s", rc ? e : j->k);
+    tv_say(b, NULL); g_free(j);
+    return NULL;
+}
+static gpointer tv_np_main(gpointer p)
+{
+    tvjob *j = p; char e[300]; tt_np_item *it; int n;
+    if (tt_tivo_nowplaying(j->ip, j->mak, &it, &n, e, sizeof e)) { tv_say(e, NULL); g_free(j); return NULL; }
+    j->it = it; j->n = n;
+    g_idle_add(tv_list_idle, j);
+    return NULL;
+}
+static gpointer tv_dl_main(gpointer p)
+{
+    tvjob *j = p; char e[300], b[1400];
+    int rc = tt_tivo_download(j->ip, j->mak, j->url, j->out, 0, e, sizeof e);
+    snprintf(b, sizeof b, rc ? "%s" : "Saved %s (decrypt with: tivotool decrypt file.TiVo out.mpg --mak KEY)", rc ? e : j->out);
+    tv_say(b, NULL); g_free(j);
+    return NULL;
+}
+static gpointer tv_hmo_main(gpointer u)
+{
+    (void)u; char e[300] = "";
+    if (tt_hmo_serve(tv_dir, 7288, "TiVoTool", (volatile int *)&tv_hmostop, e, sizeof e)) { tv_say(e, NULL); tv_hmoon = 0; }
+    return NULL;
+}
+static tvjob *tv_mkjob(void)
+{
+    tvjob *j = g_new0(tvjob, 1);
+    snprintf(j->ip, sizeof j->ip, "%s", gtk_entry_get_text(GTK_ENTRY(tv_ip)));
+    snprintf(j->mak, sizeof j->mak, "%s", gtk_entry_get_text(GTK_ENTRY(tv_mak)));
+    if (!j->mak[0] && getenv("TIVO_MAK")) snprintf(j->mak, sizeof j->mak, "%s", getenv("TIVO_MAK"));
+    return j;
+}
+static void tv_on_find(GtkWidget *w, gpointer u) { (void)w; (void)u; gtk_label_set_text(GTK_LABEL(tv_msg), "Looking for TiVos..."); g_thread_unref(g_thread_new("find", tv_find_main, NULL)); }
+static void tv_on_key(GtkWidget *w, gpointer u)
+{
+    (void)w;
+    tvjob *j = tv_mkjob();
+    if (!j->ip[0]) { gtk_label_set_text(GTK_LABEL(tv_msg), "Enter the TiVo's address first."); g_free(j); return; }
+    snprintf(j->k, sizeof j->k, "%s", (const char *)u);
+    g_thread_unref(g_thread_new("key", tv_key_main, j));
+}
+static void tv_on_np(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    tvjob *j = tv_mkjob();
+    if (!j->ip[0] || !j->mak[0]) { gtk_label_set_text(GTK_LABEL(tv_msg), "The address and Media Access Key are needed."); g_free(j); return; }
+    gtk_label_set_text(GTK_LABEL(tv_msg), "Fetching Now Playing...");
+    g_thread_unref(g_thread_new("np", tv_np_main, j));
+}
+static void tv_on_dl(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    GtkTreeModel *m; GtkTreeIter it;
+    GtkTreeSelection *sel = gtk_tree_view_get_selection(GTK_TREE_VIEW(tv_tree));
+    if (!gtk_tree_selection_get_selected(sel, &m, &it)) { gtk_label_set_text(GTK_LABEL(tv_msg), "Select a recording first."); return; }
+    GtkTreePath *tp = gtk_tree_model_get_path(m, &it);
+    int r = gtk_tree_path_get_indices(tp)[0];
+    gtk_tree_path_free(tp);
+    if (r < 0 || r >= tv_n) return;
+    GtkWidget *d = gtk_file_chooser_dialog_new("Save recording", GTK_WINDOW(tv_win), GTK_FILE_CHOOSER_ACTION_SAVE, "Cancel", GTK_RESPONSE_CANCEL, "Save", GTK_RESPONSE_ACCEPT, NULL);
+    char nm[200]; snprintf(nm, sizeof nm, "%s.TiVo", tv_items[r].title);
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(d), nm);
+    if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT) {
+        tvjob *j = tv_mkjob();
+        char *f = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(d));
+        snprintf(j->out, sizeof j->out, "%s", f); g_free(f);
+        snprintf(j->url, sizeof j->url, "%s", tv_items[r].url);
+        gtk_label_set_text(GTK_LABEL(tv_msg), "Downloading (this can take a while)...");
+        g_thread_unref(g_thread_new("dl", tv_dl_main, j));
+    }
+    gtk_widget_destroy(d);
+}
+static void tv_on_hmo(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    if (tv_hmoon) { tv_hmostop = 1; tv_hmoon = 0; gtk_button_set_label(GTK_BUTTON(tv_hmo), "Share Folder to TiVo (HMO)..."); gtk_label_set_text(GTK_LABEL(tv_msg), "HMO sharing stopped."); return; }
+    GtkWidget *d = gtk_file_chooser_dialog_new("Folder to share", GTK_WINDOW(tv_win), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "Cancel", GTK_RESPONSE_CANCEL, "Share", GTK_RESPONSE_ACCEPT, NULL);
+    if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT) {
+        char *f = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(d));
+        snprintf(tv_dir, sizeof tv_dir, "%s", f); g_free(f);
+        tv_hmostop = 0; tv_hmoon = 1;
+        gtk_button_set_label(GTK_BUTTON(tv_hmo), "Stop Sharing");
+        gtk_label_set_text(GTK_LABEL(tv_msg), "Sharing on port 7288; see Now Playing > Music, Photos & More on the TiVo.");
+        g_thread_unref(g_thread_new("hmo", tv_hmo_main, NULL));
+    }
+    gtk_widget_destroy(d);
+}
+static void on_tivo(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    if (tv_win) { gtk_window_present(GTK_WINDOW(tv_win)); return; }
+    tv_win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(tv_win), "TiVo");
+    gtk_window_set_default_size(GTK_WINDOW(tv_win), 780, 560);
+    g_signal_connect(tv_win, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), NULL);
+    GtkWidget *vb = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6), *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_container_set_border_width(GTK_CONTAINER(vb), 8);
+    gtk_container_add(GTK_CONTAINER(tv_win), vb);
+    tv_ip = gtk_entry_new(); gtk_entry_set_placeholder_text(GTK_ENTRY(tv_ip), "TiVo address");
+    tv_mak = gtk_entry_new(); gtk_entry_set_placeholder_text(GTK_ENTRY(tv_mak), "Media Access Key");
+    gtk_box_pack_start(GTK_BOX(top), tv_ip, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(top), tv_mak, TRUE, TRUE, 0);
+    struct { const char *t; GCallback cb; } tb[] = {{"Find TiVos", G_CALLBACK(tv_on_find)}, {"Now Playing", G_CALLBACK(tv_on_np)}, {"Download", G_CALLBACK(tv_on_dl)}};
+    for (int i = 0; i < 3; i++) { GtkWidget *b = gtk_button_new_with_label(tb[i].t); g_signal_connect(b, "clicked", tb[i].cb, NULL); gtk_box_pack_start(GTK_BOX(top), b, FALSE, FALSE, 0); }
+    gtk_box_pack_start(GTK_BOX(vb), top, FALSE, FALSE, 0);
+    static const struct { const char *t, *k; } keys[] = {{"TiVo", "tivo"}, {"Live TV", "livetv"}, {"Guide", "guide"}, {"Now Playing", "nowshowing"}, {"Info", "info"}, {"Exit", "exit"},
+        {"Up", "up"}, {"Down", "down"}, {"Left", "left"}, {"Right", "right"}, {"Select", "select"}, {"Play", "play"}, {"Pause", "pause"}, {"Rew", "reverse"}, {"FF", "forward"},
+        {"Replay", "replay"}, {"Advance", "advance"}, {"Ch +", "channelup"}, {"Ch -", "channeldown"}, {"Thumbs Up", "thumbsup"}, {"Thumbs Down", "thumbsdown"}};
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 4); gtk_grid_set_column_spacing(GTK_GRID(grid), 4);
+    for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++) {
+        GtkWidget *b = gtk_button_new_with_label(keys[i].t);
+        g_signal_connect(b, "clicked", G_CALLBACK(tv_on_key), (gpointer)keys[i].k);
+        gtk_grid_attach(GTK_GRID(grid), b, (int)(i % 7), (int)(i / 7), 1, 1);
+    }
+    gtk_box_pack_start(GTK_BOX(vb), grid, FALSE, FALSE, 0);
+    tv_store = gtk_list_store_new(4, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_INT);
+    tv_tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(tv_store));
+    const char *ct[] = {"Recorded", "Title", "Size", "Min"};
+    for (int i = 0; i < 4; i++) gtk_tree_view_append_column(GTK_TREE_VIEW(tv_tree), gtk_tree_view_column_new_with_attributes(ct[i], gtk_cell_renderer_text_new(), "text", i, NULL));
+    GtkWidget *sw = gtk_scrolled_window_new(NULL, NULL);
+    gtk_container_add(GTK_CONTAINER(sw), tv_tree);
+    gtk_box_pack_start(GTK_BOX(vb), sw, TRUE, TRUE, 0);
+    tv_hmo = gtk_button_new_with_label("Share Folder to TiVo (HMO)...");
+    g_signal_connect(tv_hmo, "clicked", G_CALLBACK(tv_on_hmo), NULL);
+    gtk_box_pack_start(GTK_BOX(vb), tv_hmo, FALSE, FALSE, 0);
+    tv_msg = gtk_label_new("Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info.");
+    gtk_label_set_xalign(GTK_LABEL(tv_msg), 0);
+    gtk_box_pack_start(GTK_BOX(vb), tv_msg, FALSE, FALSE, 0);
+    gtk_widget_show_all(tv_win);
+}
+
 static void on_activate(GtkApplication *app, gpointer u)
 {
     (void)u;
@@ -366,7 +544,7 @@ static void on_activate(GtkApplication *app, gpointer u)
     GtkWidget *mb = gtk_menu_bar_new(), *fm = gtk_menu_new(), *om = gtk_menu_new(), *hm = gtk_menu_new();
     struct { GtkWidget *menu; const char *t; GCallback cb; int check; } mi[] = {
         {fm, "Open Image...", G_CALLBACK(on_open), 0}, {fm, "Image Information", G_CALLBACK(on_info), 0}, {fm, "Extract Selected...", G_CALLBACK(on_extract), 0},
-        {fm, "Back Up...", G_CALLBACK(on_backup), 0}, {fm, "Restore...", G_CALLBACK(on_restore), 0},
+        {fm, "Back Up...", G_CALLBACK(on_backup), 0}, {fm, "Restore...", G_CALLBACK(on_restore), 0}, {fm, "TiVo Remote and Recordings...", G_CALLBACK(on_tivo), 0},
         {om, "Sound Effects", G_CALLBACK(on_sound), 1}, {om, "Discord Presence", G_CALLBACK(on_discord), 1}, {hm, "About TiVoTool", G_CALLBACK(on_about), 0}};
     for (unsigned i = 0; i < sizeof mi / sizeof *mi; i++) {
         GtkWidget *it = mi[i].check ? gtk_check_menu_item_new_with_label(mi[i].t) : gtk_menu_item_new_with_label(mi[i].t);

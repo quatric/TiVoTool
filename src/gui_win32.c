@@ -14,10 +14,11 @@
 #include "tt.h"
 #include "updater.h"
 
-enum { ID_OPEN = 100, ID_EXTRACT, ID_VIEW, ID_BACKUP, ID_RESTORE, ID_SHARE, ID_INFO, ID_CANCEL, ID_SOUND, ID_DISCORD, ID_ABOUT, ID_TREE, ID_DRIVE0 = 300 };
+enum { ID_OPEN = 100, ID_EXTRACT, ID_VIEW, ID_BACKUP, ID_RESTORE, ID_SHARE, ID_INFO, ID_CANCEL, ID_SOUND, ID_DISCORD, ID_ABOUT, ID_TREE, ID_TIVO, ID_DRIVE0 = 300 };
 #define WM_PROG (WM_APP + 1)
 #define WM_DONE (WM_APP + 2)
 
+void tt_win_tivo_show(HWND parent);
 static HWND g_wnd, g_tree, g_status, g_bar, g_cancel;
 static tt_image *g_img;
 static volatile int g_cancelf, g_busy, g_serving, g_stop;
@@ -265,6 +266,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         switch (LOWORD(wp)) {
         case ID_OPEN: { wchar_t f[MAX_PATH]; if (pick_file(w, f, 0, L"TiVo images and backups\0*.img;*.vhd;*.tbk;*.bak;*.zip;*.gz;*.bin\0All files\0*.*\0")) open_path(f); } break;
         case ID_INFO: do_info(w); break;
+        case ID_TIVO: tt_win_tivo_show(w); break;
         case ID_BACKUP: do_backup(w); break;
         case ID_RESTORE: do_restore(w); break;
         case ID_EXTRACT: {
@@ -377,6 +379,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     AppendMenuW(file, MF_STRING, ID_EXTRACT, L"&Extract Selected...");
     AppendMenuW(file, MF_STRING, ID_BACKUP, L"&Back Up...");
     AppendMenuW(file, MF_STRING, ID_RESTORE, L"&Restore...");
+    AppendMenuW(file, MF_STRING, ID_TIVO, L"&TiVo Remote and Recordings...");
     AppendMenuW(opt, MF_STRING, ID_SOUND, L"&Sound Effects");
     AppendMenuW(opt, MF_STRING, ID_DISCORD, L"&Discord Presence");
     AppendMenuW(help, MF_STRING, ID_ABOUT, L"&About TiVoTool");

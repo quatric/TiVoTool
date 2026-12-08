@@ -1,0 +1,165 @@
+/* TiVo window for the Windows app: find a TiVo, remote keys, Now Playing + download, HMO share. */
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_IE 0x0600
+#include <windows.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shlobj.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "tt.h"
+
+enum { C_IP = 500, C_MAK, C_FIND, C_NP, C_DL, C_HMO, C_LIST, C_MSG, C_KEY0 = 600 };
+#define WM_SAY (WM_APP + 10)
+#define WM_LIST (WM_APP + 11)
+static const struct { const char *t, *k; } KEYS[] = {{"TiVo", "tivo"}, {"Live TV", "livetv"}, {"Guide", "guide"}, {"Now Playing", "nowshowing"}, {"Info", "info"}, {"Exit", "exit"},
+    {"Up", "up"}, {"Down", "down"}, {"Left", "left"}, {"Right", "right"}, {"Select", "select"}, {"Play", "play"}, {"Pause", "pause"}, {"Rew", "reverse"}, {"FF", "forward"},
+    {"Replay", "replay"}, {"Advance", "advance"}, {"Ch +", "channelup"}, {"Ch -", "channeldown"}, {"Thumbs Up", "thumbsup"}, {"Thumbs Down", "thumbsdown"}};
+static HWND g_w, g_ip, g_mak, g_list, g_msg, g_hmo;
+static tt_np_item *g_items;
+static int g_n;
+static volatile int g_hmostop, g_hmoon;
+static char g_dir[MAX_PATH];
+
+static void say(const char *s) { char *c = _strdup(s); PostMessageA(g_w, WM_SAY, 0, (LPARAM)c); }
+typedef struct { char ip[64], mak[64], k[32], url[512], out[MAX_PATH]; } job;
+static DWORD WINAPI t_find(LPVOID p)
+{
+    (void)p;
+    tt_tivo t[16];
+    int n = tt_tivo_discover(t, 16, 4000);
+    if (n <= 0) { say("No TiVo answered; type its address from its network settings."); return 0; }
+    char b[200]; snprintf(b, sizeof b, "FOUND %s|Found %s (%s) at %s", t[0].ip, t[0].name, t[0].platform, t[0].ip);
+    say(b);
+    return 0;
+}
+static DWORD WINAPI t_key(LPVOID p)
+{
+    job *j = p; char e[300] = "", b[320];
+    const char *keys[1] = {j->k};
+    int rc = tt_tivo_remote_legacy(j->ip, keys, 1, 50, e, sizeof e);
+    snprintf(b, sizeof b, rc ? "%s" : "Sent %s", rc ? e : j->k);
+    say(b); free(j);
+    return 0;
+}
+static DWORD WINAPI t_np(LPVOID p)
+{
+    job *j = p; char e[300]; tt_np_item *it; int n;
+    if (tt_tivo_nowplaying(j->ip, j->mak, &it, &n, e, sizeof e)) say(e);
+    else PostMessageA(g_w, WM_LIST, (WPARAM)n, (LPARAM)it);
+    free(j);
+    return 0;
+}
+static DWORD WINAPI t_dl(LPVOID p)
+{
+    job *j = p; char e[300], b[600];
+    int rc = tt_tivo_download(j->ip, j->mak, j->url, j->out, 0, e, sizeof e);
+    snprintf(b, sizeof b, rc ? "%s" : "Saved %s (decrypt with: tivotool decrypt file.TiVo out.mpg --mak KEY)", rc ? e : j->out);
+    say(b); free(j);
+    return 0;
+}
+static DWORD WINAPI t_hmo(LPVOID p)
+{
+    (void)p; char e[300] = "";
+    if (tt_hmo_serve(g_dir, 7288, "TiVoTool", &g_hmostop, e, sizeof e)) { say(e); g_hmoon = 0; }
+    return 0;
+}
+static job *mkjob(void)
+{
+    job *j = calloc(1, sizeof *j);
+    GetWindowTextA(g_ip, j->ip, sizeof j->ip); GetWindowTextA(g_mak, j->mak, sizeof j->mak);
+    if (!j->mak[0] && getenv("TIVO_MAK")) snprintf(j->mak, sizeof j->mak, "%s", getenv("TIVO_MAK"));
+    return j;
+}
+static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    switch (m) {
+    case WM_COMMAND: {
+        int id = LOWORD(wp);
+        if (id == C_FIND) { SetWindowTextA(g_msg, "Looking for TiVos..."); CloseHandle(CreateThread(NULL, 0, t_find, NULL, 0, NULL)); }
+        else if (id >= C_KEY0 && id < C_KEY0 + (int)(sizeof KEYS / sizeof *KEYS)) {
+            job *j = mkjob();
+            if (!j->ip[0]) { SetWindowTextA(g_msg, "Enter the TiVo's address first."); free(j); break; }
+            snprintf(j->k, sizeof j->k, "%s", KEYS[id - C_KEY0].k);
+            CloseHandle(CreateThread(NULL, 0, t_key, j, 0, NULL));
+        } else if (id == C_NP) {
+            job *j = mkjob();
+            if (!j->ip[0] || !j->mak[0]) { SetWindowTextA(g_msg, "The address and Media Access Key are needed."); free(j); break; }
+            SetWindowTextA(g_msg, "Fetching Now Playing...");
+            CloseHandle(CreateThread(NULL, 0, t_np, j, 0, NULL));
+        } else if (id == C_DL) {
+            int r = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
+            if (r < 0 || r >= g_n) { SetWindowTextA(g_msg, "Select a recording first."); break; }
+            job *j = mkjob();
+            snprintf(j->url, sizeof j->url, "%s", g_items[r].url);
+            snprintf(j->out, sizeof j->out, "%s.TiVo", g_items[r].title);
+            OPENFILENAMEA o = {sizeof o}; o.hwndOwner = w; o.lpstrFile = j->out; o.nMaxFile = sizeof j->out; o.Flags = OFN_OVERWRITEPROMPT; o.lpstrFilter = "TiVo files\0*.TiVo\0All\0*.*\0";
+            if (!GetSaveFileNameA(&o)) { free(j); break; }
+            SetWindowTextA(g_msg, "Downloading (this can take a while)...");
+            CloseHandle(CreateThread(NULL, 0, t_dl, j, 0, NULL));
+        } else if (id == C_HMO) {
+            if (g_hmoon) { g_hmostop = 1; g_hmoon = 0; SetWindowTextA(g_hmo, "Share Folder to TiVo (HMO)..."); SetWindowTextA(g_msg, "HMO sharing stopped."); break; }
+            BROWSEINFOA bi = {0}; bi.hwndOwner = w;
+            LPITEMIDLIST pi = SHBrowseForFolderA(&bi);
+            if (!pi) break;
+            SHGetPathFromIDListA(pi, g_dir); CoTaskMemFree(pi);
+            g_hmostop = 0; g_hmoon = 1;
+            SetWindowTextA(g_hmo, "Stop Sharing");
+            SetWindowTextA(g_msg, "Sharing on port 7288; see Now Playing > Music, Photos & More on the TiVo.");
+            CloseHandle(CreateThread(NULL, 0, t_hmo, NULL, 0, NULL));
+        }
+        return 0;
+    }
+    case WM_SAY: {
+        char *s = (char *)lp;
+        if (!strncmp(s, "FOUND ", 6)) { char *bar = strchr(s, '|'); *bar = 0; SetWindowTextA(g_ip, s + 6); SetWindowTextA(g_msg, bar + 1); }
+        else SetWindowTextA(g_msg, s);
+        free(s);
+        return 0;
+    }
+    case WM_LIST: {
+        free(g_items); g_items = (tt_np_item *)lp; g_n = (int)wp;
+        ListView_DeleteAllItems(g_list);
+        for (int i = 0; i < g_n; i++) {
+            char t[400], sz[32], mn[16];
+            LVITEMA li = {0}; li.mask = LVIF_TEXT; li.iItem = i; li.pszText = g_items[i].date;
+            ListView_InsertItem(g_list, &li);
+            snprintf(t, sizeof t, "%s%s%s", g_items[i].title, g_items[i].episode[0] ? " - " : "", g_items[i].episode);
+            ListView_SetItemText(g_list, i, 1, t);
+            tt_fmt_size(g_items[i].size, sz, sizeof sz); ListView_SetItemText(g_list, i, 2, sz);
+            snprintf(mn, sizeof mn, "%u", g_items[i].secs / 60); ListView_SetItemText(g_list, i, 3, mn);
+        }
+        snprintf(g_dir, sizeof g_dir, "%d recordings. Select one and press Download.", g_n);
+        SetWindowTextA(g_msg, g_dir);
+        return 0;
+    }
+    case WM_CLOSE: ShowWindow(w, SW_HIDE); return 0;
+    }
+    return DefWindowProcA(w, m, wp, lp);
+}
+void tt_win_tivo_show(HWND parent)
+{
+    if (g_w) { ShowWindow(g_w, SW_SHOW); SetForegroundWindow(g_w); return; }
+    WNDCLASSA wc = {0};
+    wc.lpfnWndProc = proc; wc.hInstance = GetModuleHandle(NULL); wc.lpszClassName = "TiVoToolTivo"; wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    RegisterClassA(&wc);
+    g_w = CreateWindowA("TiVoToolTivo", "TiVo", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 790, 600, parent, NULL, wc.hInstance, NULL);
+    HINSTANCE hi = wc.hInstance;
+    HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+#define MK(cls, txt, st, x, y, w_, h, id) CreateWindowA(cls, txt, WS_CHILD | WS_VISIBLE | (st), x, y, w_, h, g_w, (HMENU)(UINT_PTR)(id), hi, NULL)
+    g_ip = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 12, 12, 190, 24, C_IP);
+    g_mak = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 210, 12, 140, 24, C_MAK);
+    MK("BUTTON", "Find TiVos", BS_PUSHBUTTON, 360, 10, 100, 28, C_FIND);
+    MK("BUTTON", "Now Playing", BS_PUSHBUTTON, 466, 10, 110, 28, C_NP);
+    MK("BUTTON", "Download", BS_PUSHBUTTON, 582, 10, 90, 28, C_DL);
+    for (int i = 0; i < (int)(sizeof KEYS / sizeof *KEYS); i++) MK("BUTTON", KEYS[i].t, BS_PUSHBUTTON, 12 + (i % 7) * 108, 48 + (i / 7) * 30, 102, 26, C_KEY0 + i);
+    g_list = MK(WC_LISTVIEWA, "", WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 12, 148, 760, 340, C_LIST);
+    ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT);
+    static const struct { const char *t; int w; } cols[] = {{"Recorded", 130}, {"Title", 400}, {"Size", 90}, {"Min", 50}};
+    for (int i = 0; i < 4; i++) { LVCOLUMNA c = {0}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (char *)cols[i].t; c.cx = cols[i].w; ListView_InsertColumn(g_list, i, &c); }
+    g_hmo = MK("BUTTON", "Share Folder to TiVo (HMO)...", BS_PUSHBUTTON, 12, 496, 220, 28, C_HMO);
+    g_msg = MK("STATIC", "Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info.", 0, 12, 534, 760, 20, C_MSG);
+    for (HWND c = GetWindow(g_w, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) SendMessage(c, WM_SETFONT, (WPARAM)f, TRUE);
+    ShowWindow(g_w, SW_SHOW);
+}

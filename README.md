@@ -12,7 +12,7 @@ Back up, restore, browse and serve TiVo drives and images, in one small cross-pl
 - **TiVo network:** `tivotool tivo discover` (mDNS), `tivo remote <ip> <keys...>` (network remote on port 31339, or MindRPC with `--rpc --mak KEY`),
   `tivo nowplaying <ip>` and `tivo pull <ip> <n|text> <out> [--decrypt out.mpg]` (TiVoConnect with your Media Access Key), and
   `tivo hmo <folder>`, which announces a folder of MPEG files to the TiVo (UDP 2190 beacon plus TiVoConnect XML, as pyTivo and tivohmo do) so it shows in My Shows.
-  The macOS app has the same in a TiVo window (File > TiVo Remote and Recordings). Windows and GTK builds do not have the window yet.
+  The macOS and Windows apps have the same in a TiVo window (File > TiVo Remote and Recordings); the GTK build has it too but that code has never been compiled.
   This is the TiVoConnect/HMO transfer protocol, not the on-TiVo HME application SDK. Files are served as they are: no transcoding, so .ty files need remuxing elsewhere.
   Tested only against local fake servers (no real TiVo was available); MindRPC needs `openssl` on PATH and some newer TiVos want a client certificate (`--cert`).
 - **Serve:** `tivotool serve` shares the image contents over HTTP with range requests.
