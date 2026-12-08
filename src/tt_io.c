@@ -332,7 +332,7 @@ static void zr_cl(tt_src *s)
 tt_src *tt_src_inflate(tt_src *under, uint64_t start, uint64_t end, int mode, int64_t usize)
 {
     zr *z = calloc(1, sizeof *z);
-    z->u = under; z->start = start; z->end = end; z->mode = mode; z->span = 4u << 20;
+    z->u = under; z->start = start; z->end = end; z->mode = mode; z->span = (usize > 0 && usize <= (1LL << 30)) ? (256u << 10) : (4u << 20); /* small partitions: dense checkpoints make random reads (inodes) cheap */
     z->total = usize;
     if (zr_header(z)) { free(z); return NULL; }
     tt_src *s = calloc(1, sizeof *s);

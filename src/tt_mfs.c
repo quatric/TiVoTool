@@ -17,6 +17,10 @@
 
 typedef struct { const tt_part *p; tt_disk *d; uint64_t start, sectors; } mvol;
 typedef struct { int type; uint64_t first, size, free; } mzone;
+typedef struct { uint32_t fsid, id, file; } rpart;
+typedef struct { uint32_t fsid, id, show_fsid, show_id; uint32_t nparts; uint32_t pf[8], pid[8]; uint32_t start, stop; } rrec;
+typedef struct { uint32_t file; int rec; } rmap;
+struct recidx { rpart *parts; int np, cp; rrec *recs; int nr, cr; rmap *map; int nm; };
 
 struct tt_mfs {
     int lsb, is64;
@@ -30,6 +34,7 @@ struct tt_mfs {
     uint32_t inodes;
     const tt_mfs_hooks *hk; void *hctx;
     tt_disk **disks; int ndisks;
+    struct recidx *ri;
 };
 
 static uint16_t g16(const uint8_t *p, int le) { return le ? p[1] << 8 | p[0] : p[0] << 8 | p[1]; }
@@ -496,6 +501,7 @@ void tt_mfs_close(tt_mfs *m)
 {
     if (!m) return;
     free(m->zones);
+    if (m->ri) { free(m->ri->parts); free(m->ri->recs); free(m->ri->map); free(m->ri); }
     free(m);
 }
 int tt_mfs_is64(tt_mfs *m) { return m->is64; }
@@ -504,11 +510,167 @@ uint64_t tt_mfs_sectors(tt_mfs *m, int t) { return t >= 0 && t < 3 ? m->zsize[t]
 uint64_t tt_mfs_free(tt_mfs *m, int t) { return t >= 0 && t < 3 ? m->zfree[t] : 0; }
 const char *tt_mfs_volumes(tt_mfs *m) { return m->names; }
 
-/* Recording titles need the MFS schema; until that is decoded the stream id is the name. */
-int tt_mfs_recording_title(tt_mfs *m, uint32_t fsid, char *title, size_t n)
+/* ---------------------------------------------------- MFS database objects
+ * A db inode holds an 8 byte header (u32, u32 length) and then sub-objects: u16 length, u16 length,
+ * u16 type, u16 flags, u16, u16, u32 id, followed by attributes (u8 valuetype<<5, u8 id, u16 length
+ * including these 4 bytes, data padded to 4). Type ids and attribute ids come from the MFS schema
+ * (jmfs res/schema.txt): Recording 14, Showing 7, Program 3, RecordingPart 39. */
+enum { OT_PROGRAM = 3, OT_SHOWING = 7, OT_RECORDING = 14, OT_PART = 39 };
+
+static const uint8_t *attr_find(const uint8_t *a, const uint8_t *end, int id, int le, size_t *len)
 {
-    (void)m; (void)fsid; (void)title; (void)n;
-    return -1;
+    while (a + 4 <= end) {
+        unsigned l = g16(a + 2, le);
+        if (l < 4 || a + l > end) break;
+        if (a[1] == id) { *len = l - 4; return a + 4; }
+        a += (l + 3) & ~3u;
+    }
+    return NULL;
+}
+typedef int (*sub_cb)(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uint8_t *attrs, const uint8_t *end);
+static void db_walk(const uint8_t *b, size_t n, uint32_t fsid, int le, sub_cb cb, void *ud)
+{
+    if (n < 24) return;
+    size_t total = g32(b + 4, le);
+    if (total > n || total < 24) total = n;
+    size_t pos = 8;
+    while (pos + 16 <= total) {
+        unsigned sl = g16(b + pos, le);
+        if (sl < 16 || pos + sl > total) break;
+        if (cb(ud, fsid, g16(b + pos + 4, le), g32(b + pos + 12, le), b + pos + 16, b + pos + sl)) return;
+        pos += (sl + 3) & ~3u;
+    }
+}
+static int idx_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uint8_t *a, const uint8_t *end)
+{
+    tt_mfs *m = ud; struct recidx *r = m->ri; int le = m->lsb; size_t l;
+    if (type == OT_PART) {
+        const uint8_t *f = attr_find(a, end, 18, le, &l);
+        if (f && l >= 4) {
+            if (r->np == r->cp) { r->cp = r->cp ? r->cp * 2 : 256; r->parts = realloc(r->parts, r->cp * sizeof *r->parts); }
+            r->parts[r->np].fsid = fsid; r->parts[r->np].id = id; r->parts[r->np].file = g32(f, le); r->np++;
+        }
+    } else if (type == OT_RECORDING) {
+        if (r->nr == r->cr) { r->cr = r->cr ? r->cr * 2 : 128; r->recs = realloc(r->recs, r->cr * sizeof *r->recs); }
+        rrec *x = &r->recs[r->nr++];
+        memset(x, 0, sizeof *x);
+        x->fsid = fsid; x->id = id;
+        const uint8_t *v = attr_find(a, end, 17, le, &l);
+        if (v && l >= 8) { x->show_fsid = g32(v, le); x->show_id = g32(v + 4, le); }
+        v = attr_find(a, end, 34, le, &l);
+        for (size_t o = 0; v && o + 8 <= l && x->nparts < 8; o += 8) { x->pf[x->nparts] = g32(v + o, le); x->pid[x->nparts] = g32(v + o + 4, le); x->nparts++; }
+    }
+    return 0;
+}
+static int idx_inode(const tt_inode *in, void *ud)
+{
+    tt_mfs *m = ud;
+    if (in->type != 8) return 0;
+    uint64_t sz = tt_inode_bytes(in);
+    if (sz < 24 || sz > 1 << 20) return 0;
+    uint8_t *b = malloc((size_t)sz);
+    if (b && tt_mfs_read(m, in, 0, b, (size_t)sz) == (int64_t)sz) db_walk(b, (size_t)sz, in->fsid, m->lsb, idx_cb, m);
+    free(b);
+    return 0;
+}
+typedef struct { uint32_t want_id; unsigned want_type; const uint8_t *a, *end; uint8_t *buf; } subfind;
+static int sub_cb_find(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uint8_t *a, const uint8_t *end)
+{
+    subfind *f = ud; (void)fsid;
+    if (f->want_id == 0xffffffffu ? type != f->want_type : id != f->want_id) return 0;
+    f->a = a; f->end = end;
+    return 1;
+}
+/* load object (fsid, subid) and return its attribute area; caller frees *bufp */
+static int load_sub(tt_mfs *m, uint32_t fsid, uint32_t subid, unsigned type, uint8_t **bufp, const uint8_t **a, const uint8_t **end)
+{
+    tt_inode in;
+    if (tt_mfs_inode(m, fsid, &in) || in.type != 8) return -1;
+    uint64_t sz = tt_inode_bytes(&in);
+    if (sz < 24 || sz > 1 << 20) return -1;
+    uint8_t *b = malloc((size_t)sz);
+    if (!b || tt_mfs_read(m, &in, 0, b, (size_t)sz) != (int64_t)sz) { free(b); return -1; }
+    subfind f = { subid, type, NULL, NULL, b };
+    db_walk(b, (size_t)sz, fsid, m->lsb, sub_cb_find, &f);
+    if (!f.a) { free(b); return -1; }
+    *bufp = b; *a = f.a; *end = f.end;
+    return 0;
+}
+static int get_str(const uint8_t *a, const uint8_t *end, int id, int le, char *out, size_t n)
+{
+    size_t l;
+    const uint8_t *v = attr_find(a, end, id, le, &l);
+    if (!v) return -1;
+    size_t k = 0;
+    while (k < l && k + 1 < n && v[k]) { out[k] = (char)v[k]; k++; }
+    out[k] = 0;
+    return 0;
+}
+
+typedef struct { uint32_t fsid, id; int rec; } pref_t;
+static int pref_cmp(const void *a, const void *b)
+{
+    const uint32_t *x = a, *y = b;
+    return x[0] != y[0] ? (x[0] < y[0] ? -1 : 1) : x[1] != y[1] ? (x[1] < y[1] ? -1 : 1) : 0;
+}
+static int rmap_cmp(const void *a, const void *b) { uint32_t x = ((const rmap *)a)->file, y = ((const rmap *)b)->file; return x < y ? -1 : x > y; }
+
+int tt_mfs_recording_title(tt_mfs *m, uint32_t stream_fsid, char *title, size_t n)
+{
+    if (m->hk || !n) return -1;
+    if (!m->ri) {
+        m->ri = calloc(1, sizeof *m->ri);
+        /* recordings are listed under /Recording/*: index just those, a full inode scan is far slower */
+        static const char *dirs[] = {"/Recording/Active", "/Recording/Complete", "/Recording/NowShowing", "/Recording/InProgress", "/Recording/ByUser"};
+        for (size_t k = 0; k < sizeof dirs / sizeof *dirs; k++) {
+            uint32_t df = tt_mfs_resolve(m, dirs[k]);
+            mdent *de; int dc;
+            if (!df || dir_read(m, df, &de, &dc, 0)) continue;
+            for (int q = 0; q < dc; q++) {
+                tt_inode in;
+                if (!tt_mfs_inode(m, de[q].fsid, &in)) idx_inode(&in, m);
+            }
+            free(de);
+        }
+    }
+    struct recidx *r = m->ri;
+    if (!r->map) {
+        /* resolve every recording's parts to stream ids once, then binary search */
+        r->map = malloc((size_t)(r->np + 1) * sizeof *r->map);
+        typedef struct { uint32_t fsid, id; int rec; } pref;
+        size_t cnt = 0, cap = 0; pref *pr = NULL;
+        for (int i = 0; i < r->nr; i++)
+            for (uint32_t k = 0; k < r->recs[i].nparts; k++) {
+                if (cnt == cap) { cap = cap ? cap * 2 : 256; pr = realloc(pr, cap * sizeof *pr); }
+                pr[cnt].fsid = r->recs[i].pf[k]; pr[cnt].id = r->recs[i].pid[k]; pr[cnt++].rec = i;
+            }
+        qsort(pr, cnt, sizeof *pr, pref_cmp);
+        for (int j = 0; j < r->np; j++) {
+            pref key = { r->parts[j].fsid, r->parts[j].id, 0 };
+            pref *h = bsearch(&key, pr, cnt, sizeof *pr, pref_cmp);
+            if (h) { r->map[r->nm].file = r->parts[j].file; r->map[r->nm++].rec = h->rec; }
+        }
+        free(pr);
+        qsort(r->map, (size_t)r->nm, sizeof *r->map, rmap_cmp);
+    }
+    {
+        rmap key = { stream_fsid, 0 }, *f = bsearch(&key, r->map, (size_t)r->nm, sizeof *r->map, rmap_cmp);
+        if (!f) return -1;
+        rrec *x = &r->recs[f->rec];
+        uint8_t *b1 = NULL, *b2 = NULL; const uint8_t *a, *e;
+        char t[200] = "", ep[200] = "";
+        if (!load_sub(m, x->show_fsid, x->show_id, OT_SHOWING, &b1, &a, &e)) {
+            size_t l; const uint8_t *pr = attr_find(a, e, 16, m->lsb, &l);
+            if (pr && l >= 8) {
+                uint32_t pf = g32(pr, m->lsb), pid = g32(pr + 4, m->lsb);
+                if (!load_sub(m, pf, pid, OT_PROGRAM, &b2, &a, &e)) { get_str(a, e, 17, m->lsb, t, sizeof t); get_str(a, e, 29, m->lsb, ep, sizeof ep); }
+            }
+        }
+        free(b1); free(b2);
+        if (!t[0]) return -1;
+        if (ep[0]) snprintf(title, n, "%s - %s", t, ep); else snprintf(title, n, "%s", t);
+        return 0;
+    }
 }
 int tt_mfs_dump_object(tt_mfs *m, uint32_t fsid, char *out, size_t n)
 {

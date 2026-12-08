@@ -275,6 +275,33 @@ static int cmd_verify(int argc, char **argv)
     return bad ? 1 : 0;
 }
 
+static int title_cb(const tt_inode *in, void *ud)
+{
+    tt_mfs *m = ud;
+    if (in->type != 2) return 0;
+    char t[400] = "";
+    if (tt_mfs_recording_title(m, in->fsid, t, sizeof t)) snprintf(t, sizeof t, "(untitled)");
+    char sz[32];
+    tt_fmt_size(tt_inode_bytes(in), sz, sizeof sz);
+    printf("%10u  %10s  %s\n", in->fsid, sz, t);
+    return 0;
+}
+
+static int cmd_titles(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
+    char e[256] = "";
+    tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
+    if (!m) { fprintf(stderr, "tivotool: %s\n", d ? e : "no disk layout"); tt_image_close(im); return 1; }
+    tt_mfs_foreach_inode(m, title_cb, m);
+    tt_mfs_close(m);
+    tt_image_close(im);
+    return 0;
+}
+
 static int cmd_serve(int argc, char **argv)
 {
     if (argc < 1) { usage(); return 2; }
@@ -320,6 +347,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
     if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
     if (!strcmp(c, "verify")) return cmd_verify(argc, argv);
+    if (!strcmp(c, "titles")) return cmd_titles(argc, argv);
     if (!strcmp(c, "view")) return cmd_view(argc, argv);
     if (!strcmp(c, "decrypt")) return tt_decrypt_main(argc, argv);
     if (!strcmp(c, "mount")) {

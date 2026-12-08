@@ -50,3 +50,7 @@ affiliated with or endorsed by TiVo. The logo is used only to identify the platf
 ## MFS Live backups
 
 - The `MFSLIVEV001/V002` `.tbk` layout was worked out by reading the backup and restore code of WinMFS (mfslive.org) in Ghidra, and checked against real backups from the MarioCube TiVo restore-image library.
+
+## MFS database objects
+
+- The object and attribute layout and the schema ids (Recording 14, Showing 7, Program 3, RecordingPart 39) come from krbaker/jmfs (`schema.txt` and the db object classes) and thess/mfstools (`mfsdbschema.c`).
