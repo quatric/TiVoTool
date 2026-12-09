@@ -1,6 +1,7 @@
 /* TiVo window for the macOS app: find a TiVo, press remote keys, list and download recordings, share a folder (HMO). */
 #import <Cocoa/Cocoa.h>
 #include "tt.h"
+#include "remote_layout.h"
 
 @interface TTTivo : NSObject <NSTableViewDataSource> {
     NSWindow *w;
@@ -25,6 +26,7 @@
     [[w contentView] addSubview:b];
     return b;
 }
+- (NSColor *)rgb:(unsigned)c { return [NSColor colorWithCalibratedRed:((c >> 16) & 255) / 255.0 green:((c >> 8) & 255) / 255.0 blue:(c & 255) / 255.0 alpha:1]; }
 - (NSTextField *)field:(NSRect)f ph:(NSString *)p
 {
     NSTextField *t = [[NSTextField alloc] initWithFrame:f];
@@ -35,20 +37,34 @@
 - (void)show
 {
     if (w) { [w makeKeyAndOrderFront:nil]; return; }
-    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 560) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1010, 690) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [w setTitle:@"TiVo"]; [w setReleasedWhenClosed:NO];
-    ip = [self field:NSMakeRect(14, 520, 200, 24) ph:@"TiVo address"];
-    mak = [self field:NSMakeRect(222, 520, 150, 24) ph:@"Media Access Key"];
-    [self btn:@"Find TiVos" sel:@selector(discover:) frame:NSMakeRect(380, 518, 100, 28)];
-    [self btn:@"Now Playing" sel:@selector(nowPlaying:) frame:NSMakeRect(484, 518, 110, 28)];
-    [self btn:@"Download" sel:@selector(download:) frame:NSMakeRect(598, 518, 90, 28)];
-    struct { NSString *t, *k; } keys[] = {{@"TiVo", @"tivo"}, {@"Live TV", @"livetv"}, {@"Guide", @"guide"}, {@"Now Playing", @"nowshowing"}, {@"Info", @"info"}, {@"Exit", @"exit"},
-        {@"Up", @"up"}, {@"Down", @"down"}, {@"Left", @"left"}, {@"Right", @"right"}, {@"Select", @"select"}, {@"Play", @"play"}, {@"Pause", @"pause"}, {@"Rew", @"reverse"}, {@"FF", @"forward"}, {@"Replay", @"replay"}, {@"Advance", @"advance"}, {@"Ch +", @"channelup"}, {@"Ch -", @"channeldown"}, {@"Thumbs Up", @"thumbsup"}, {@"Thumbs Down", @"thumbsdown"}};
-    for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++) {
-        NSButton *b = [self btn:keys[i].t sel:@selector(key:) frame:NSMakeRect(14 + (i % 7) * 106, 480 - (i / 7) * 30, 100, 26)];
-        [b setIdentifier:keys[i].k];
+    ip = [self field:NSMakeRect(270, 650, 200, 24) ph:@"TiVo address"];
+    mak = [self field:NSMakeRect(478, 650, 150, 24) ph:@"Media Access Key"];
+    [self btn:@"Find TiVos" sel:@selector(discover:) frame:NSMakeRect(636, 648, 100, 28)];
+    [self btn:@"Now Playing" sel:@selector(nowPlaying:) frame:NSMakeRect(740, 648, 110, 28)];
+    [self btn:@"Download" sel:@selector(download:) frame:NSMakeRect(854, 648, 90, 28)];
+    /* the remote: a dark body with the buttons from remote_layout.h */
+    NSView *body = [[NSView alloc] initWithFrame:NSMakeRect(14, 20, REMOTE_W, REMOTE_H)];
+    [body setWantsLayer:YES];
+    body.layer.backgroundColor = [self rgb:REMOTE_BODY].CGColor;
+    body.layer.cornerRadius = 40;
+    [[w contentView] addSubview:body];
+    for (int i = 0; i < REMOTE_N; i++) {
+        const remote_btn *r = &REMOTE[i];
+        NSButton *b = [[NSButton alloc] initWithFrame:NSMakeRect(r->x, REMOTE_H - r->y - r->h, r->w, r->h)];
+        [b setBordered:NO]; [b setFocusRingType:NSFocusRingTypeNone]; [b setButtonType:NSMomentaryChangeButton]; [b setWantsLayer:YES];
+        b.layer.backgroundColor = [self rgb:REMOTE_FILL[r->style]].CGColor;
+        b.layer.cornerRadius = (r->style == 6 || r->style == 7) ? r->h / 2.0 : (r->style == 1 ? 12 : 8);
+        NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init]; [ps setAlignment:NSCenterTextAlignment];
+        NSDictionary *at = @{NSForegroundColorAttributeName: [self rgb:REMOTE_TEXT[r->style]], NSParagraphStyleAttributeName: ps,
+                             NSFontAttributeName: [NSFont boldSystemFontOfSize:(r->style == 6 ? 15 : 11)]};
+        [b setAttributedTitle:[[NSAttributedString alloc] initWithString:[NSString stringWithUTF8String:r->label] attributes:at]];
+        [b setTarget:self]; [b setAction:@selector(key:)];
+        [b setIdentifier:[NSString stringWithUTF8String:r->key]];
+        [body addSubview:b];
     }
-    NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(14, 80, 732, 310)];
+    NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(270, 90, 726, 540)];
     [sv setHasVerticalScroller:YES];
     tv = [[NSTableView alloc] initWithFrame:[sv bounds]];
     struct { NSString *i, *t; CGFloat w; } cols[] = {{@"n", @"#", 36}, {@"date", @"Recorded", 130}, {@"title", @"Title", 360}, {@"size", @"Size", 90}, {@"min", @"Min", 50}};
@@ -59,8 +75,8 @@
     [tv setDataSource:self];
     [sv setDocumentView:tv];
     [[w contentView] addSubview:sv];
-    hmoBtn = [self btn:@"Share Folder to TiVo (HMO)..." sel:@selector(hmo:) frame:NSMakeRect(14, 44, 220, 28)];
-    msg = [[NSTextField alloc] initWithFrame:NSMakeRect(14, 12, 730, 22)];
+    hmoBtn = [self btn:@"Share Folder to TiVo (HMO)..." sel:@selector(hmo:) frame:NSMakeRect(270, 52, 220, 28)];
+    msg = [[NSTextField alloc] initWithFrame:NSMakeRect(270, 16, 726, 22)];
     [msg setBezeled:NO]; [msg setDrawsBackground:NO]; [msg setEditable:NO];
     [msg setStringValue:@"Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info."];
     [[w contentView] addSubview:msg];

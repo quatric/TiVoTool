@@ -9,13 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tt.h"
+#include "remote_layout.h"
 
 enum { C_IP = 500, C_MAK, C_FIND, C_NP, C_DL, C_HMO, C_LIST, C_MSG, C_KEY0 = 600 };
 #define WM_SAY (WM_APP + 10)
 #define WM_LIST (WM_APP + 11)
-static const struct { const char *t, *k; } KEYS[] = {{"TiVo", "tivo"}, {"Live TV", "livetv"}, {"Guide", "guide"}, {"Now Playing", "nowshowing"}, {"Info", "info"}, {"Exit", "exit"},
-    {"Up", "up"}, {"Down", "down"}, {"Left", "left"}, {"Right", "right"}, {"Select", "select"}, {"Play", "play"}, {"Pause", "pause"}, {"Rew", "reverse"}, {"FF", "forward"},
-    {"Replay", "replay"}, {"Advance", "advance"}, {"Ch +", "channelup"}, {"Ch -", "channeldown"}, {"Thumbs Up", "thumbsup"}, {"Thumbs Down", "thumbsdown"}};
 static HWND g_w, g_ip, g_mak, g_list, g_msg, g_hmo;
 static tt_np_item *g_items;
 static int g_n;
@@ -78,10 +76,10 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     case WM_COMMAND: {
         int id = LOWORD(wp);
         if (id == C_FIND) { SetWindowTextA(g_msg, "Looking for TiVos..."); CloseHandle(CreateThread(NULL, 0, t_find, NULL, 0, NULL)); }
-        else if (id >= C_KEY0 && id < C_KEY0 + (int)(sizeof KEYS / sizeof *KEYS)) {
+        else if (id >= C_KEY0 && id < C_KEY0 + REMOTE_N) {
             job *j = mkjob();
             if (!j->ip[0]) { SetWindowTextA(g_msg, "Enter the TiVo's address first."); free(j); break; }
-            snprintf(j->k, sizeof j->k, "%s", KEYS[id - C_KEY0].k);
+            snprintf(j->k, sizeof j->k, "%s", REMOTE[id - C_KEY0].key);
             CloseHandle(CreateThread(NULL, 0, t_key, j, 0, NULL));
         } else if (id == C_NP) {
             job *j = mkjob();
@@ -134,6 +132,25 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         SetWindowTextA(g_msg, g_dir);
         return 0;
     }
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
+        int i = (int)d->CtlID - C_KEY0;
+        if (i < 0 || i >= REMOTE_N) break;
+        unsigned f = REMOTE_FILL[REMOTE[i].style], t = REMOTE_TEXT[REMOTE[i].style];
+        if (d->itemState & ODS_SELECTED) f = (f >> 1) & 0x7f7f7f;
+        HBRUSH br = CreateSolidBrush(RGB((f >> 16) & 255, (f >> 8) & 255, f & 255));
+        HBRUSH bb = CreateSolidBrush(RGB((REMOTE_BODY >> 16) & 255, (REMOTE_BODY >> 8) & 255, REMOTE_BODY & 255));
+        FillRect(d->hDC, &d->rcItem, bb);
+        HGDIOBJ ob = SelectObject(d->hDC, br), op = SelectObject(d->hDC, GetStockObject(NULL_PEN));
+        int rad = (REMOTE[i].style == 6 || REMOTE[i].style == 7) ? REMOTE[i].h : 14;
+        RoundRect(d->hDC, d->rcItem.left, d->rcItem.top, d->rcItem.right, d->rcItem.bottom, rad, rad);
+        SelectObject(d->hDC, ob); SelectObject(d->hDC, op); DeleteObject(br); DeleteObject(bb);
+        SetBkMode(d->hDC, TRANSPARENT); SetTextColor(d->hDC, RGB((t >> 16) & 255, (t >> 8) & 255, t & 255));
+        WCHAR wl[64]; MultiByteToWideChar(CP_UTF8, 0, REMOTE[i].label, -1, wl, 64);
+        DrawTextW(d->hDC, wl, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        return TRUE;
+    }
+    case WM_CTLCOLORSTATIC: if ((HWND)lp == GetDlgItem(w, 499)) { static HBRUSH bb; if (!bb) bb = CreateSolidBrush(RGB((REMOTE_BODY >> 16) & 255, (REMOTE_BODY >> 8) & 255, REMOTE_BODY & 255)); return (LRESULT)bb; } break;
     case WM_CLOSE: ShowWindow(w, SW_HIDE); return 0;
     }
     return DefWindowProcA(w, m, wp, lp);
@@ -144,22 +161,25 @@ void tt_win_tivo_show(HWND parent)
     WNDCLASSA wc = {0};
     wc.lpfnWndProc = proc; wc.hInstance = GetModuleHandle(NULL); wc.lpszClassName = "TiVoToolTivo"; wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     RegisterClassA(&wc);
-    g_w = CreateWindowA("TiVoToolTivo", "TiVo", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 790, 600, parent, NULL, wc.hInstance, NULL);
+    g_w = CreateWindowA("TiVoToolTivo", "TiVo", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 1030, 700, parent, NULL, wc.hInstance, NULL);
     HINSTANCE hi = wc.hInstance;
     HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 #define MK(cls, txt, st, x, y, w_, h, id) CreateWindowA(cls, txt, WS_CHILD | WS_VISIBLE | (st), x, y, w_, h, g_w, (HMENU)(UINT_PTR)(id), hi, NULL)
-    g_ip = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 12, 12, 190, 24, C_IP);
-    g_mak = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 210, 12, 140, 24, C_MAK);
-    MK("BUTTON", "Find TiVos", BS_PUSHBUTTON, 360, 10, 100, 28, C_FIND);
-    MK("BUTTON", "Now Playing", BS_PUSHBUTTON, 466, 10, 110, 28, C_NP);
-    MK("BUTTON", "Download", BS_PUSHBUTTON, 582, 10, 90, 28, C_DL);
-    for (int i = 0; i < (int)(sizeof KEYS / sizeof *KEYS); i++) MK("BUTTON", KEYS[i].t, BS_PUSHBUTTON, 12 + (i % 7) * 108, 48 + (i / 7) * 30, 102, 26, C_KEY0 + i);
-    g_list = MK(WC_LISTVIEWA, "", WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 12, 148, 760, 340, C_LIST);
+    /* the remote on the left: a dark body with owner-drawn buttons from remote_layout.h */
+    HWND body = MK("STATIC", "", 0, 12, 12, REMOTE_W, REMOTE_H, 499);
+    (void)body;
+    for (int i = 0; i < REMOTE_N; i++) MK("BUTTON", "", BS_OWNERDRAW, 12 + REMOTE[i].x, 12 + REMOTE[i].y, REMOTE[i].w, REMOTE[i].h, C_KEY0 + i);
+    g_ip = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 270, 12, 190, 24, C_IP);
+    g_mak = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 468, 12, 140, 24, C_MAK);
+    MK("BUTTON", "Find TiVos", BS_PUSHBUTTON, 618, 10, 100, 28, C_FIND);
+    MK("BUTTON", "Now Playing", BS_PUSHBUTTON, 724, 10, 110, 28, C_NP);
+    MK("BUTTON", "Download", BS_PUSHBUTTON, 840, 10, 90, 28, C_DL);
+    g_list = MK(WC_LISTVIEWA, "", WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 270, 48, 740, 540, C_LIST);
     ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT);
     static const struct { const char *t; int w; } cols[] = {{"Recorded", 130}, {"Title", 400}, {"Size", 90}, {"Min", 50}};
     for (int i = 0; i < 4; i++) { LVCOLUMNA c = {0}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (char *)cols[i].t; c.cx = cols[i].w; ListView_InsertColumn(g_list, i, &c); }
-    g_hmo = MK("BUTTON", "Share Folder to TiVo (HMO)...", BS_PUSHBUTTON, 12, 496, 220, 28, C_HMO);
-    g_msg = MK("STATIC", "Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info.", 0, 12, 534, 760, 20, C_MSG);
+    g_hmo = MK("BUTTON", "Share Folder to TiVo (HMO)...", BS_PUSHBUTTON, 270, 600, 220, 28, C_HMO);
+    g_msg = MK("STATIC", "Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info.", 0, 270, 640, 740, 20, C_MSG);
     for (HWND c = GetWindow(g_w, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) SendMessage(c, WM_SETFONT, (WPARAM)f, TRUE);
     ShowWindow(g_w, SW_SHOW);
 }

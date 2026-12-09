@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "tt.h"
+#include "remote_layout.h"
 
 enum { C_NAME, C_SIZE, C_PATH, C_DIR, C_LOADED, C_N };
 
@@ -493,11 +494,37 @@ static void on_tivo(GtkWidget *w, gpointer u)
     if (tv_win) { gtk_window_present(GTK_WINDOW(tv_win)); return; }
     tv_win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(tv_win), "TiVo");
-    gtk_window_set_default_size(GTK_WINDOW(tv_win), 780, 560);
+    gtk_window_set_default_size(GTK_WINDOW(tv_win), 1030, 690);
     g_signal_connect(tv_win, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), NULL);
     GtkWidget *vb = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6), *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_container_set_border_width(GTK_CONTAINER(vb), 8);
-    gtk_container_add(GTK_CONTAINER(tv_win), vb);
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_container_set_border_width(GTK_CONTAINER(outer), 8);
+    gtk_container_add(GTK_CONTAINER(tv_win), outer);
+    /* the remote: a dark body with the buttons from remote_layout.h, coloured with CSS */
+    GtkWidget *fx = gtk_fixed_new();
+    gtk_widget_set_size_request(fx, REMOTE_W, REMOTE_H);
+    GtkWidget *eb = gtk_event_box_new();
+    gtk_widget_set_name(eb, "remotebody");
+    gtk_container_add(GTK_CONTAINER(eb), fx);
+    GString *css = g_string_new("#remotebody { background: #16202b; border-radius: 40px; } #remotebody button { border-radius: 8px; border: none; box-shadow: none; text-shadow: none; padding: 0; font-weight: bold; font-size: 11px; }\n");
+    for (int i = 0; i < 8; i++) g_string_append_printf(css, "#remotebody button.rs%d { background: #%06x; color: #%06x; } #remotebody button.rs%d:active { background: #%06x; }\n", i, REMOTE_FILL[i], REMOTE_TEXT[i], i, (REMOTE_FILL[i] >> 1) & 0x7f7f7f);
+    g_string_append(css, "#remotebody button.rs6, #remotebody button.rs7 { border-radius: 26px; font-size: 14px; } #remotebody button.rs1 { border-radius: 12px; }\n");
+    GtkCssProvider *cp = gtk_css_provider_new();
+    gtk_css_provider_load_from_data(cp, css->str, -1, NULL);
+    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(cp), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_string_free(css, TRUE);
+    for (int i = 0; i < REMOTE_N; i++) {
+        GtkWidget *b = gtk_button_new_with_label(REMOTE[i].label);
+        char cls[8]; snprintf(cls, sizeof cls, "rs%d", REMOTE[i].style);
+        gtk_style_context_add_class(gtk_widget_get_style_context(b), cls);
+        gtk_widget_set_size_request(b, REMOTE[i].w, REMOTE[i].h);
+        gtk_widget_set_can_focus(b, FALSE);
+        g_signal_connect(b, "clicked", G_CALLBACK(tv_on_key), (gpointer)REMOTE[i].key);
+        gtk_fixed_put(GTK_FIXED(fx), b, REMOTE[i].x, REMOTE[i].y);
+    }
+    gtk_box_pack_start(GTK_BOX(outer), eb, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(outer), vb, TRUE, TRUE, 0);
     tv_ip = gtk_entry_new(); gtk_entry_set_placeholder_text(GTK_ENTRY(tv_ip), "TiVo address");
     tv_mak = gtk_entry_new(); gtk_entry_set_placeholder_text(GTK_ENTRY(tv_mak), "Media Access Key");
     gtk_box_pack_start(GTK_BOX(top), tv_ip, TRUE, TRUE, 0);
@@ -505,17 +532,6 @@ static void on_tivo(GtkWidget *w, gpointer u)
     struct { const char *t; GCallback cb; } tb[] = {{"Find TiVos", G_CALLBACK(tv_on_find)}, {"Now Playing", G_CALLBACK(tv_on_np)}, {"Download", G_CALLBACK(tv_on_dl)}};
     for (int i = 0; i < 3; i++) { GtkWidget *b = gtk_button_new_with_label(tb[i].t); g_signal_connect(b, "clicked", tb[i].cb, NULL); gtk_box_pack_start(GTK_BOX(top), b, FALSE, FALSE, 0); }
     gtk_box_pack_start(GTK_BOX(vb), top, FALSE, FALSE, 0);
-    static const struct { const char *t, *k; } keys[] = {{"TiVo", "tivo"}, {"Live TV", "livetv"}, {"Guide", "guide"}, {"Now Playing", "nowshowing"}, {"Info", "info"}, {"Exit", "exit"},
-        {"Up", "up"}, {"Down", "down"}, {"Left", "left"}, {"Right", "right"}, {"Select", "select"}, {"Play", "play"}, {"Pause", "pause"}, {"Rew", "reverse"}, {"FF", "forward"},
-        {"Replay", "replay"}, {"Advance", "advance"}, {"Ch +", "channelup"}, {"Ch -", "channeldown"}, {"Thumbs Up", "thumbsup"}, {"Thumbs Down", "thumbsdown"}};
-    GtkWidget *grid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 4); gtk_grid_set_column_spacing(GTK_GRID(grid), 4);
-    for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++) {
-        GtkWidget *b = gtk_button_new_with_label(keys[i].t);
-        g_signal_connect(b, "clicked", G_CALLBACK(tv_on_key), (gpointer)keys[i].k);
-        gtk_grid_attach(GTK_GRID(grid), b, (int)(i % 7), (int)(i / 7), 1, 1);
-    }
-    gtk_box_pack_start(GTK_BOX(vb), grid, FALSE, FALSE, 0);
     tv_store = gtk_list_store_new(4, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_INT);
     tv_tree = gtk_tree_view_new_with_model(GTK_TREE_MODEL(tv_store));
     const char *ct[] = {"Recorded", "Title", "Size", "Min"};
