@@ -744,6 +744,9 @@ static void hmo_container(hmo *h, sock_t c, const char *container, const char *q
                 nm, mime, src, (unsigned long long)ents[i].size, t, mime, hostport, enc);
         }
     }
+    if (!rel[0] && strstr(q, "hme"))
+        o += (size_t)snprintf(x + o, cap - o, "<Item><Details><ContentType>application/x-hme</ContentType><SourceFormat>x-container/folder</SourceFormat><Title>TiVoTool Player</Title></Details>"
+                                              "<Links><Content><ContentType>application/x-hme</ContentType><Url>/hme/player</Url></Content></Links></Item>\n");
     o += (size_t)snprintf(x + o, cap - o, "</TiVoContainer>");
     char hd[256];
     int hl = snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", o);
@@ -781,6 +784,198 @@ static void hmo_file(hmo *h, sock_t c, const char *rel, const char *range)
         left -= (long long)r;
     }
     free(buf); fclose(f);
+}
+
+/* ------------------------------------------------------------------------- HME player app
+ * A small TiVo HME (Home Media Extensions) application: the TiVo opens http://host:port/hme/player, the connection turns
+ * into the binary HME stream ("SBTV" handshake, chunked commands and events; layout from hmeforpython/the HME SDK), and
+ * the app tells the TiVo to play the shared videos as a stream resource, with play/pause/skip from the TiVo remote. */
+typedef struct { uint8_t b[4096]; size_t n; } hbuf;
+static void hb_vuint(hbuf *x, uint64_t v) { while (v > 0x7f) { x->b[x->n++] = (uint8_t)(v & 0x7f); v >>= 7; } x->b[x->n++] = (uint8_t)(v | 0x80); }
+static void hb_vint(hbuf *x, int64_t v)
+{
+    int neg = v < 0; if (neg) v = -v;
+    while (v > 0x3f) { x->b[x->n++] = (uint8_t)(v & 0x7f); v >>= 7; }
+    if (neg) v |= 0x40;
+    x->b[x->n++] = (uint8_t)(v | 0x80);
+}
+static void hb_str(hbuf *x, const char *s) { size_t l = strlen(s); hb_vuint(x, l); memcpy(x->b + x->n, s, l); x->n += l; }
+static void hb_float(hbuf *x, float f) { uint32_t u; memcpy(&u, &f, 4); x->b[x->n++] = (uint8_t)(u >> 24); x->b[x->n++] = (uint8_t)(u >> 16); x->b[x->n++] = (uint8_t)(u >> 8); x->b[x->n++] = (uint8_t)u; }
+static int hb_send(sock_t c, const hbuf *x)
+{
+    uint8_t hd[2] = {(uint8_t)(x->n >> 8), (uint8_t)x->n};
+    if (h_send(c, hd, 2) || h_send(c, x->b, x->n)) return -1;
+    return h_send(c, "\0\0", 2);
+}
+static void hb_cmd(hbuf *x, int cmd, int id) { x->n = 0; hb_vint(x, cmd); hb_vint(x, id); }
+static int hme_recv(sock_t c, uint8_t *b, size_t n)
+{
+    while (n) { int r = (int)recv(c, (char *)b, (int)n, 0); if (r <= 0) return -1; b += r; n -= (size_t)r; }
+    return 0;
+}
+/* one chunked event; returns its length or -1 */
+static int hme_event(sock_t c, uint8_t *out, size_t on)
+{
+    size_t tot = 0;
+    for (;;) {
+        uint8_t l2[2];
+        if (hme_recv(c, l2, 2)) return -1;
+        size_t l = (size_t)(l2[0] << 8 | l2[1]);
+        if (!l) return (int)tot;
+        if (tot + l > on) return -1;
+        if (hme_recv(c, out + tot, l)) return -1;
+        tot += l;
+    }
+}
+static int64_t he_vint(const uint8_t *b, size_t n, size_t *o)
+{
+    int64_t v = 0; int sh = 0; uint8_t ch = 0;
+    while (*o < n) { ch = b[(*o)++]; if (ch & 0x80) break; v += (int64_t)ch << sh; sh += 7; }
+    v += (int64_t)(ch & 0x3f) << sh;
+    return (ch & 0x40) ? -v : v;
+}
+static int is_vid_ext(const char *n) { int k = media_kind(n); return k == 1; }
+static int collect_videos(const char *dir, const char *rel, int depth, char (*out)[512], int max, int n)
+{
+    hent *e; int cnt; char full[2200];
+    snprintf(full, sizeof full, "%s%s%s", dir, rel[0] ? "/" : "", rel);
+    if (list_dir(full, 1, &e, &cnt)) return n;
+    for (int i = 0; i < cnt && n < max; i++) {
+        char sub[512]; snprintf(sub, sizeof sub, "%s%s%s", rel, rel[0] ? "/" : "", e[i].name);
+        if (e[i].dir) { if (depth < 3) n = collect_videos(dir, sub, depth + 1, out, max, n); }
+        else if (is_vid_ext(e[i].name)) snprintf(out[n++], 512, "%s", sub);
+    }
+    free(e);
+    return n;
+}
+#define HME_STREAM_BASE 2048
+static void hme_play(hmo *h, sock_t c, const char *hostport, const char *rel, int id)
+{
+    char enc[1400], url[1600]; hbuf x;
+    urlenc(rel, enc, sizeof enc);
+    snprintf(url, sizeof url, "http://%s/files/%s", hostport, enc);
+    hb_cmd(&x, 26, id); hb_str(&x, url); hb_str(&x, "video/mpeg"); x.b[x.n++] = 1; x.b[x.n++] = 0x80; /* ADD_STREAM: url, mime, play, empty params dict */
+    hb_send(c, &x);
+    hb_cmd(&x, 8, 2); hb_vint(&x, id); hb_vint(&x, 0); hb_send(c, &x);     /* root view shows the stream */
+    (void)h;
+}
+static void hme_session(hmo *h, sock_t c, const char *hostport)
+{
+    static char list[256][512];
+    int n = collect_videos(h->root, "", 0, list, 256, 0);
+    struct timeval tv = {3600, 0};
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
+    h_send(c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-hme\r\nConnection: close\r\n\r\n", 71);
+    h_send(c, "SBTV\0\0\0\x31", 8);                       /* protocol 0.49 */
+    uint8_t ans[8];
+    if (hme_recv(c, ans, 8) || memcmp(ans, "SBTV", 4)) return;
+    hbuf x;
+    hb_cmd(&x, 6, 2); x.b[x.n++] = 1; hb_vint(&x, 0); hb_send(c, &x);   /* root view visible */
+    int cur = 0, id = HME_STREAM_BASE, playing = 1;
+    if (n) hme_play(h, c, hostport, list[cur], id);
+    uint8_t ev[4096];
+    while (!*h->stop) {
+        int l = hme_event(c, ev, sizeof ev);
+        if (l < 0) break;
+        size_t o = 0;
+        int64_t evn = he_vint(ev, (size_t)l, &o); int64_t res = he_vint(ev, (size_t)l, &o);
+        int step = 0, quit = 0;
+        if (evn == 4) {                                   /* key */
+            int64_t act = he_vint(ev, (size_t)l, &o), key = he_vint(ev, (size_t)l, &o);
+            if (act == 1) switch (key) {
+            case 7: hb_cmd(&x, 42, id); hb_float(&x, 1.0f); hb_send(c, &x); playing = 1; break;          /* play */
+            case 8: hb_cmd(&x, 42, id); hb_float(&x, 0.0f); hb_send(c, &x); playing = 0; break;          /* pause */
+            case 6: hb_cmd(&x, 42, id); hb_float(&x, playing ? 0.0f : 1.0f); hb_send(c, &x); playing = !playing; break; /* select toggles */
+            case 11: hb_cmd(&x, 42, id); hb_float(&x, 3.0f); hb_send(c, &x); break;                       /* fast forward */
+            case 10: hb_cmd(&x, 42, id); hb_float(&x, -3.0f); hb_send(c, &x); break;                      /* rewind */
+            case 13: step = 1; break;                                                                    /* advance: next video */
+            case 12: step = -1; break;                                                                   /* replay: previous video */
+            case 28: case 4: quit = 1; break;                                                           /* clear / left: leave */
+            default: break;
+            }
+        } else if (evn == 5) {                             /* idle: acknowledge */
+            hb_cmd(&x, 60, 1); x.b[x.n++] = 0; hb_send(c, &x);
+        } else if (evn == 8) {                             /* resolution info: keep the current one */
+            int64_t fc = he_vint(ev, (size_t)l, &o), r[4];
+            for (int i = 0; i < 4; i++) r[i] = he_vint(ev, (size_t)l, &o);
+            (void)fc;
+            hb_cmd(&x, 62, 1); for (int i = 0; i < 4; i++) hb_vint(&x, r[i]); hb_send(c, &x);
+        } else if (evn == 3 && res == id) {                /* stream status: move on when it finishes */
+            int64_t st = he_vint(ev, (size_t)l, &o);
+            if (st == 9 || st == 11) step = 1;
+        }
+        if (quit) { hb_cmd(&x, 40, 1); x.b[x.n++] = 0; hb_send(c, &x); break; }
+        if (step && n) {
+            hb_cmd(&x, 46, id); hb_send(c, &x);             /* drop the old stream */
+            cur = (cur + step + n) % n; id++;
+            hme_play(h, c, hostport, list[cur], id); playing = 1;
+        }
+    }
+}
+
+
+/* announce and answer for _tivo-hme._tcp so the app shows up in the TiVo's list of HME applications */
+static void put_rr(uint8_t *p, size_t *o, const char *name, int type, const uint8_t *rd, size_t rl)
+{
+    dn_put(p, o, name);
+    p[(*o)++] = (uint8_t)(type >> 8); p[(*o)++] = (uint8_t)type; p[(*o)++] = 0x80; p[(*o)++] = 1;  /* class IN, cache flush */
+    p[(*o)++] = 0; p[(*o)++] = 0; p[(*o)++] = 0; p[(*o)++] = 120;
+    p[(*o)++] = (uint8_t)(rl >> 8); p[(*o)++] = (uint8_t)rl;
+    memcpy(p + *o, rd, rl); *o += rl;
+}
+static size_t hme_mdns_packet(const hmo *h, uint8_t *p)
+{
+    char inst[200], hostn[100], nm[64];
+    snprintf(nm, sizeof nm, "%s", h->name);
+    for (char *q = nm; *q; q++) if (*q == '.') *q = '-';
+    snprintf(inst, sizeof inst, "%s player._tivo-hme._tcp.local", nm);
+    snprintf(hostn, sizeof hostn, "tivotool-%s.local", h->uuid + 24);
+    size_t o = 12; memset(p, 0, 12); p[2] = 0x84; p[7] = 4;
+    uint8_t rd[256]; size_t rl = 0;
+    dn_put(rd, &rl, inst); put_rr(p, &o, "_tivo-hme._tcp.local", 12, rd, rl);
+    rl = 0; rd[rl++] = 0; rd[rl++] = 0; rd[rl++] = 0; rd[rl++] = 0; rd[rl++] = (uint8_t)(h->port >> 8); rd[rl++] = (uint8_t)h->port; dn_put(rd, &rl, hostn);
+    put_rr(p, &o, inst, 33, rd, rl);
+    rl = 0;
+    const char *t1 = "path=/hme/player", *t2 = "version=0.49";
+    rd[rl++] = (uint8_t)strlen(t1); memcpy(rd + rl, t1, strlen(t1)); rl += strlen(t1);
+    rd[rl++] = (uint8_t)strlen(t2); memcpy(rd + rl, t2, strlen(t2)); rl += strlen(t2);
+    put_rr(p, &o, inst, 16, rd, rl);
+    struct in_addr ia; inet_pton(AF_INET, h->host, &ia);
+    put_rr(p, &o, hostn, 1, (const uint8_t *)&ia, 4);
+    return o;
+}
+static THREAD_RET mdns_thread(void *a)
+{
+    hmo *h = a;
+    sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == INVALID_SOCKET) return 0;
+    int on = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof on);
+#ifdef SO_REUSEPORT
+    setsockopt(s, SOL_SOCKET, SO_REUSEPORT, (const char *)&on, sizeof on);
+#endif
+    struct sockaddr_in me = {0}, mc = {0};
+    me.sin_family = AF_INET; me.sin_addr.s_addr = htonl(INADDR_ANY); me.sin_port = htons(5353);
+    mc.sin_family = AF_INET; mc.sin_port = htons(5353); inet_pton(AF_INET, "224.0.0.251", &mc.sin_addr);
+    if (bind(s, (struct sockaddr *)&me, sizeof me)) { CLOSESOCK(s); return 0; }
+    struct ip_mreq mr; mr.imr_multiaddr = mc.sin_addr; mr.imr_interface.s_addr = htonl(INADDR_ANY);
+    setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char *)&mr, sizeof mr);
+    uint8_t pk[1024]; size_t pl = hme_mdns_packet(h, pk);
+    time_t last = 0;
+    while (!*h->stop) {
+        if (time(NULL) - last >= 60) { sendto(s, (const char *)pk, (int)pl, 0, (struct sockaddr *)&mc, sizeof mc); last = time(NULL); }
+        fd_set fs; FD_ZERO(&fs); FD_SET(s, &fs);
+        struct timeval tv = {0, 300000};
+        if (select((int)s + 1, &fs, NULL, NULL, &tv) <= 0) continue;
+        uint8_t b[1500];
+        int r = (int)recvfrom(s, (char *)b, sizeof b, 0, NULL, NULL);
+        if (r < 12 || (b[2] & 0x80) || !(b[4] << 8 | b[5])) continue;
+        char q[256]; size_t nx;
+        if (!dn_name(b, (size_t)r, 12, q, sizeof q, &nx) && !strcasecmp(q, "_tivo-hme._tcp.local"))
+            sendto(s, (const char *)pk, (int)pl, 0, (struct sockaddr *)&mc, sizeof mc);
+    }
+    CLOSESOCK(s);
+    return 0;
 }
 
 typedef struct { hmo *h; sock_t c; char peer[64]; } hconn;
@@ -827,6 +1022,8 @@ static THREAD_RET conn_thread(void *a)
             h_send(c, hd, (size_t)hl); h_send(c, x, strlen(x));
         } else if (!strcmp(cmd, "QueryContainer")) hmo_container(h, c, cont, q, hostport);
         else h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64);
+    } else if (!strncmp(path, "/hme/player", 11)) {
+        hme_session(h, c, hostport);
     } else if (!strncmp(path, "/files/", 7)) {
         char rel[2000]; snprintf(rel, sizeof rel, "%s", path + 7);
         char *qm = strchr(rel, '?'); if (qm) *qm = 0;
@@ -873,6 +1070,11 @@ int tt_hmo_serve(const char *dir, int port, const char *name, volatile int *stop
     CreateThread(NULL, 0, beacon_thread, h, 0, NULL);
 #else
     pthread_t bt; pthread_create(&bt, NULL, beacon_thread, h); pthread_detach(bt);
+#endif
+#ifdef _WIN32
+    CreateThread(NULL, 0, mdns_thread, h, 0, NULL);
+#else
+    pthread_t mt; pthread_create(&mt, NULL, mdns_thread, h); pthread_detach(mt);
 #endif
     fprintf(stderr, "HMO: sharing %s as \"%s\" on %s:%d, announcing on UDP 2190 (look under Now Playing > Music, Photos & More on the TiVo)\n", h->root, h->name, h->host, port);
     while (!*stop) {
