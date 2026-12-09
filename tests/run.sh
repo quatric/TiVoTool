@@ -73,15 +73,27 @@ if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     $TT tivo nowplaying 127.0.0.1:18081 --mak 1234567890 | grep -q "Dora & Friends - Ice Cream" || fail "now playing list"
     $TT tivo pull 127.0.0.1:18081 dora $N/dora.TiVo --mak 1234567890 --decrypt $N/dora.mpg >/dev/null 2>&1 || fail "pull + decrypt"
     cmp $N/dora.mpg $T/x.plain.mpg || fail "pulled recording decrypted differently"
-    ok "Now Playing list, recording download and decrypt chain"
+    mkdir -p $N/all; $TT tivo pull 127.0.0.1:18081 all $N/all --mak 1234567890 >/dev/null 2>&1 || fail "pull all"
+    [ "$(ls $N/all | wc -l)" -ge 1 ] && cmp "$(ls $N/all/*.TiVo | head -1)" $N/dora.TiVo || fail "pull all content"
+    ok "Now Playing list, recording download (single and all) and decrypt chain"
     kill $FAKEPID 2>/dev/null
     head -c 300000 /dev/zero > $N/share/a.mpg; head -c 100 /dev/zero > $N/share/sub/b.ts
+    head -c 5000 /dev/urandom > $N/share/song.mp3; head -c 3000 /dev/urandom > $N/share/pic.jpg; echo x > $N/share/notes.txt
     $TT tivo hmo $N/share --port 17289 --name T >/dev/null 2>&1 &
     HMOPID=$!
     sleep 1
     curl -s "http://127.0.0.1:17289/TiVoConnect?Command=QueryContainer&Container=/" | grep -q "<Title>a</Title>" || fail "HMO container"
     curl -s -o $N/got.mpg "http://127.0.0.1:17289/files/a.mpg" && cmp $N/got.mpg $N/share/a.mpg || fail "HMO file"
     [ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:17289/files/..%2Fx')" = 400 ] || fail "HMO path traversal not refused"
+    M="http://127.0.0.1:17289/TiVoConnect?Command=QueryContainer&Container=/"
+    curl -s "$M&Filter=audio%2F*" | grep -q "<ContentType>audio/mpeg</ContentType>" || fail "HMO music listing"
+    curl -s "$M&Filter=audio%2F*" | grep -q "<Title>a</Title>" && fail "HMO music filter lists video"
+    curl -s "$M&Filter=image%2F*" | grep -q "<ContentType>image/jpeg</ContentType>" || fail "HMO photo listing"
+    curl -s "$M" | grep -q "notes" && fail "HMO lists non-media files"
+    curl -s -D $N/h.txt -o $N/got.mp3 "http://127.0.0.1:17289/files/song.mp3" && cmp $N/got.mp3 $N/share/song.mp3 && grep -qi "content-type: audio/mpeg" $N/h.txt || fail "HMO music transfer"
+    curl -s -o $N/got.jpg "http://127.0.0.1:17289/files/pic.jpg" && cmp $N/got.jpg $N/share/pic.jpg || fail "HMO photo transfer"
+    [ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:17289/files/notes.txt')" = 404 ] || fail "HMO served a non-media file"
+    ok "HMO music and photo listing (Filter), typed transfer"
     kill -INT $HMOPID 2>/dev/null; wait $HMOPID 2>/dev/null
     ok "HMO server: container XML, file transfer, traversal refused"
     unset TT_TIVO_REMOTE_PORT TT_TIVO_SCHEME TT_FAKE_LOG FAKE_TIVO

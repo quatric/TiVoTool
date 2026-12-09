@@ -396,7 +396,23 @@ static int cmd_tivo(int argc, char **argv)
             free(it);
             return 0;
         }
-        if (np < 3) { fprintf(stderr, "usage: tivotool tivo pull <ip> <number|text> <out>\n"); free(it); return 2; }
+        if (np < 3) { fprintf(stderr, "usage: tivotool tivo pull <ip> <number|text|all> <out file or folder>\n"); free(it); return 2; }
+        if (!strcmp(pos[1], "all")) { /* every finished recording into the folder pos[2], skipping files already there */
+            int bad = 0;
+            for (int i = 0; i < n; i++) {
+                if (it[i].in_progress) continue;
+                char fn[600], nm[300];
+                snprintf(nm, sizeof nm, "%s%s%s [%s]", it[i].title, it[i].episode[0] ? " - " : "", it[i].episode, it[i].date);
+                for (char *q = nm; *q; q++) if (strchr("/\\:*?\"<>|", *q) || (unsigned char)*q < 32) *q = '_';
+                snprintf(fn, sizeof fn, "%s/%s.TiVo", pos[2], nm);
+                FILE *ex = fopen(fn, "rb");
+                if (ex) { fclose(ex); fprintf(stderr, "have %s\n", nm); continue; }
+                fprintf(stderr, "downloading %d/%d: %s\n", i + 1, n, nm);
+                if (tt_tivo_download(pos[0], mak, it[i].url, fn, ts, e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); remove(fn); bad++; }
+            }
+            free(it);
+            return bad ? 1 : 0;
+        }
         int pick = -1;
         if (atoi(pos[1]) > 0 && atoi(pos[1]) <= n) pick = atoi(pos[1]) - 1;
         else for (int i = 0; i < n && pick < 0; i++) if (strcasestr(it[i].title, pos[1]) || strcasestr(it[i].episode, pos[1])) pick = i;

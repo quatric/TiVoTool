@@ -10,7 +10,7 @@ Back up, restore, browse and serve TiVo drives and images, in one small cross-pl
 - **Explore:** list and extract files straight from the MFS inside any of the above, without restoring.
   Recording streams show under `/MFS/@streams`.
 - **TiVo network:** `tivotool tivo discover` (mDNS), `tivo remote <ip> <keys...>` (network remote on port 31339, or MindRPC with `--rpc --mak KEY`),
-  `tivo nowplaying <ip>` and `tivo pull <ip> <n|text> <out> [--decrypt out.mpg]` (TiVoConnect with your Media Access Key), and
+  `tivo nowplaying <ip>` and `tivo pull <ip> <n|text|all> <out> [--decrypt out.mpg]` (`all` takes a folder and skips files it already has) (TiVoConnect with your Media Access Key), and
   `tivo hmo <folder>`, which announces a folder of MPEG files to the TiVo (UDP 2190 beacon plus TiVoConnect XML, as pyTivo and tivohmo do) so it shows in My Shows.
   The macOS and Windows apps have the same in a TiVo window (File > TiVo Remote and Recordings); the GTK build has it too but that code has never been compiled.
   This is the TiVoConnect/HMO transfer protocol, not the on-TiVo HME application SDK. Files are served as they are: no transcoding, so .ty files need remuxing elsewhere.
@@ -39,7 +39,9 @@ Checked against 13 real MarioCube backups (Series 1, Series 2, DirecTV, Humax, P
 
 The Windows command-line core was run under Wine against real images (listing, extraction byte-identical to the macOS build, checksums). The FUSE driver compiles against macFUSE (`make FUSE=1`) but mounting could not be tested here because the macFUSE system extension was not enabled.
 
-Recording titles are read from the MFS database objects (Recording, Showing, Program) and shown in `@streams` as `Title - Episode [id].ty`; `tivotool titles <image>` lists them. Verified on real Series 1, Series 2 and DirecTV images; not confirmed on 64-bit (Roamio) volumes.
+Recording titles are read from the MFS database objects (Recording, Showing, Program) and shown in `@streams` as `Title - Episode [id].ty`; `tivotool titles <image>` lists them. `tivo hmo <folder>` shares video, music (mp3, m4a, aac, wav, wma) and photos (jpg, png, gif) to the TiVo's Music, Photos & More menu; the TiVo's Filter decides which kinds are listed. Files are sent as they are, never transcoded, so the TiVo must be able to play them itself. Tested against a local client only. True HME applications (the SDK's binary view protocol) are not implemented.
+
+Verified on real Series 1, Series 2 and DirecTV images; not confirmed on 64-bit (Roamio) volumes.
 
 `mfsadd` / `mfsexpand` default to a dry run; `--apply` writes. 32-bit (Series 1 to TiVo HD) and 64-bit (Roamio-class) MFS are both supported. The checksum code is verified against real volumes (`tivotool verify`), and the zone-map builder reproduces the layout of every real zone map (`verify --zones`: 0 differences on real Series 1/2/3, TiVo HD and Roamio images). An expanded copy of a real Sony image, and of the Roamio image (7 zone maps, all checksums valid, media region grew, tree still lists), re-verify and re-open. None of this has been tried on a physical TiVo drive or booted in a TiVo: work on an image or a backup first.
 

@@ -614,13 +614,31 @@ static int path_ok(const char *rel)
     if (strstr(rel, "..") || strchr(rel, '\\') || strchr(rel, ':')) return 0;
     return 1;
 }
-static int is_video(const char *n)
+/* media kinds the TiVo can play without transcoding: 1 video, 2 music, 3 photo (bit masks 1, 2, 4) */
+static const struct { const char *ext; int kind; const char *mime; } MEDIA[] = {
+    {".mpg", 1, "video/x-tivo-mpeg"}, {".mpeg", 1, "video/x-tivo-mpeg"}, {".ts", 1, "video/x-tivo-mpeg"}, {".vob", 1, "video/x-tivo-mpeg"},
+    {".tivo", 1, "video/x-tivo-mpeg"}, {".m2ts", 1, "video/x-tivo-mpeg"}, {".mp4", 1, "video/x-tivo-mpeg"},
+    {".mp3", 2, "audio/mpeg"}, {".m4a", 2, "audio/mp4"}, {".aac", 2, "audio/aac"}, {".wav", 2, "audio/x-wav"}, {".wma", 2, "audio/x-ms-wma"},
+    {".jpg", 3, "image/jpeg"}, {".jpeg", 3, "image/jpeg"}, {".png", 3, "image/png"}, {".gif", 3, "image/gif"},
+};
+static int media_idx(const char *n)
 {
     const char *d = strrchr(n, '.');
-    if (!d) return 0;
-    static const char *ext[] = {".mpg", ".mpeg", ".ts", ".vob", ".tivo", ".m2ts", ".mp4"};
-    for (size_t i = 0; i < sizeof ext / sizeof *ext; i++) if (!strcasecmp(d, ext[i])) return 1;
-    return 0;
+    if (!d) return -1;
+    for (size_t i = 0; i < sizeof MEDIA / sizeof *MEDIA; i++) if (!strcasecmp(d, MEDIA[i].ext)) return (int)i;
+    return -1;
+}
+static int media_kind(const char *n) { int i = media_idx(n); return i < 0 ? 0 : MEDIA[i].kind; }
+static int mask_ok(const char *n, int mask) { int k = media_kind(n); return k && (mask & (1 << (k - 1))); }
+/* Filter= from the TiVo, e.g. folder, audio or image types: which kinds to list */
+static int filter_mask(const char *f)
+{
+    if (!f || !*f) return 7;
+    int m = 0;
+    if (strstr(f, "video") || strstr(f, "*/*")) m |= 1;
+    if (strstr(f, "audio") || strstr(f, "*/*")) m |= 2;
+    if (strstr(f, "image") || strstr(f, "*/*")) m |= 4;
+    return m ? m : 7;
 }
 static const char *qparam(const char *q, const char *key, char *out, size_t on)
 {
@@ -644,7 +662,7 @@ static int hent_cmp(const void *a, const void *b)
     if (x->dir != y->dir) return y->dir - x->dir;
     return strcasecmp(x->name, y->name);
 }
-static int list_dir(const char *path, hent **out, int *n)
+static int list_dir(const char *path, int mask, hent **out, int *n)
 {
     *out = NULL; *n = 0;
 #ifdef _WIN32
@@ -655,7 +673,7 @@ static int list_dir(const char *path, hent **out, int *n)
     do {
         if (fd.cFileName[0] == '.') continue;
         int dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        if (!dir && !is_video(fd.cFileName)) continue;
+        if (!dir && !mask_ok(fd.cFileName, mask)) continue;
         if (*n == cap) { cap = cap ? cap * 2 : 64; *out = realloc(*out, (size_t)cap * sizeof **out); }
         hent *e = &(*out)[(*n)++];
         snprintf(e->name, sizeof e->name, "%s", fd.cFileName); e->dir = dir;
@@ -672,7 +690,7 @@ static int list_dir(const char *path, hent **out, int *n)
         snprintf(full, sizeof full, "%s/%s", path, de->d_name);
         if (stat(full, &st)) continue;
         int dir = S_ISDIR(st.st_mode);
-        if (!dir && !is_video(de->d_name)) continue;
+        if (!dir && !mask_ok(de->d_name, mask)) continue;
         if (*n == cap) { cap = cap ? cap * 2 : 64; *out = realloc(*out, (size_t)cap * sizeof **out); }
         hent *e = &(*out)[(*n)++];
         snprintf(e->name, sizeof e->name, "%s", de->d_name); e->dir = dir; e->size = (uint64_t)st.st_size; e->mtime = st.st_mtime;
@@ -692,7 +710,8 @@ static void hmo_container(hmo *h, sock_t c, const char *container, const char *q
     char full[2200];
     snprintf(full, sizeof full, "%s%s%s", h->root, rel[0] ? "/" : "", rel);
     hent *ents; int n;
-    if (list_dir(full, &ents, &n)) { h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64); return; }
+    char filt[200]; qparam(q, "Filter", filt, sizeof filt);
+    if (list_dir(full, filter_mask(strstr(q, "Filter=") ? filt : NULL), &ents, &n)) { h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64); return; }
     int start = qparam(q, "AnchorOffset", tmp, sizeof tmp) ? atoi(tmp) : 0, count = qparam(q, "ItemCount", tmp, sizeof tmp) ? atoi(tmp) : 50;
     if (start < 0) start = 0;
     if (count <= 0 || count > 500) count = 50;
@@ -717,10 +736,12 @@ static void hmo_container(hmo *h, sock_t c, const char *container, const char *q
                 "<Links><Content><Url>/TiVoConnect?Command=QueryContainer&amp;Container=/%s</Url><ContentType>x-tivo-container/folder</ContentType></Content></Links></Item>\n", nm, enc);
         } else {
             snprintf(t, sizeof t, "%lx", (unsigned long)ents[i].mtime);
+            int mi = media_idx(ents[i].name); const char *mime = MEDIA[mi].mime;
+            const char *src = MEDIA[mi].kind == 1 ? "video/mpeg" : mime;
             o += (size_t)snprintf(x + o, cap - o,
-                "<Item><Details><Title>%s</Title><ContentType>video/x-tivo-mpeg</ContentType><SourceFormat>video/mpeg</SourceFormat><SourceSize>%llu</SourceSize>"
-                "<CaptureDate>0x%s</CaptureDate></Details><Links><Content><ContentType>video/x-tivo-mpeg</ContentType><Url>http://%s/files/%s</Url></Content></Links></Item>\n",
-                nm, (unsigned long long)ents[i].size, t, hostport, enc);
+                "<Item><Details><Title>%s</Title><ContentType>%s</ContentType><SourceFormat>%s</SourceFormat><SourceSize>%llu</SourceSize>"
+                "<CaptureDate>0x%s</CaptureDate></Details><Links><Content><ContentType>%s</ContentType><Url>http://%s/files/%s</Url></Content></Links></Item>\n",
+                nm, mime, src, (unsigned long long)ents[i].size, t, mime, hostport, enc);
         }
     }
     o += (size_t)snprintf(x + o, cap - o, "</TiVoContainer>");
@@ -736,7 +757,8 @@ static void hmo_file(hmo *h, sock_t c, const char *rel, const char *range)
     char full[2200];
     snprintf(full, sizeof full, "%s/%s", h->root, rel);
     FILE *f = fopen(full, "rb");
-    if (!f || !is_video(rel)) { if (f) fclose(f); h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64); return; }
+    int mi = media_idx(rel);
+    if (!f || mi < 0) { if (f) fclose(f); h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64); return; }
     fseek(f, 0, SEEK_END);
     long long size = ftell(f), from = 0, to = size - 1;
     if (range && !strncmp(range, "bytes=", 6)) {
@@ -747,8 +769,8 @@ static void hmo_file(hmo *h, sock_t c, const char *rel, const char *range)
         if (to >= size) to = size - 1;
     }
     char hd[400];
-    int hl = range ? snprintf(hd, sizeof hd, "HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-tivo-mpeg\r\nContent-Range: bytes %lld-%lld/%lld\r\nContent-Length: %lld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", from, to, size, to - from + 1)
-                   : snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: video/x-tivo-mpeg\r\nContent-Length: %lld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", size);
+    int hl = range ? snprintf(hd, sizeof hd, "HTTP/1.1 206 Partial Content\r\nContent-Type: %s\r\nContent-Range: bytes %lld-%lld/%lld\r\nContent-Length: %lld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", MEDIA[mi].mime, from, to, size, to - from + 1)
+                   : snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", MEDIA[mi].mime, size);
     h_send(c, hd, (size_t)hl);
     fseek(f, (long)from, SEEK_SET);
     char *buf = malloc(1 << 20);
@@ -796,7 +818,11 @@ static THREAD_RET conn_thread(void *a)
             char hd[200]; int hl = snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", l);
             h_send(c, hd, (size_t)hl); h_send(c, x, (size_t)l);
         } else if (!strcmp(cmd, "QueryFormats")) {
-            const char *x = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TiVoFormats><Format><ContentType>video/x-tivo-mpeg</ContentType><Description/></Format></TiVoFormats>";
+            char sf[100] = "video"; qparam(q, "SourceFormat", sf, sizeof sf);
+            char xb[400];
+            if (!strncmp(sf, "video", 5)) snprintf(xb, sizeof xb, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TiVoFormats><Format><ContentType>video/x-tivo-mpeg</ContentType><Description/></Format></TiVoFormats>");
+            else snprintf(xb, sizeof xb, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TiVoFormats><Format><ContentType>%.80s</ContentType><Description/></Format></TiVoFormats>", sf);
+            const char *x = xb;
             char hd[200]; int hl = snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", strlen(x));
             h_send(c, hd, (size_t)hl); h_send(c, x, strlen(x));
         } else if (!strcmp(cmd, "QueryContainer")) hmo_container(h, c, cont, q, hostport);
