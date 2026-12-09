@@ -236,6 +236,10 @@ int tt_pref_set(const char *key, const char *val);       /* 0 on success; NULL v
 int tt_http_serve(tt_image *img, int port, const char *bindaddr, volatile int *stop, char *err, size_t el);
 int tt_fuse_main(int argc, char **argv);
 void tt_fmt_size(uint64_t n, char *out, size_t sz);
+
+/* Whole drives that can be backed up or restored onto (macOS: /dev/rdiskN, never the internal disks). */
+typedef struct { char path[32]; char name[96]; uint64_t size; } tt_drive;
+int tt_list_drives(tt_drive *d, int max);
 /* Discord Rich Presence + webhook (best effort, never fatal) */
 void tt_discord_presence(const char *state, const char *details);
 int tt_discord_webhook(const char *message);

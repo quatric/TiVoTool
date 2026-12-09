@@ -951,14 +951,51 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
                            withObject:[NSArray arrayWithObjects:[NSNumber numberWithInt:restore], src, dst, [NSNumber numberWithInt:fmt],
                                                                 [NSNumber numberWithInt:swab], [NSNumber numberWithInt:force], nil]];
 }
+/* drive picker: the whole drives found, or a file chosen with a panel. save: the file is to be written. */
+- (NSString *)pickDrive:(NSString *)title msg:(NSString *)msg button:(NSString *)btn save:(BOOL)save
+{
+    tt_drive dr[32];
+    int n = tt_list_drives(dr, 32);
+    TTModal *m = [[[TTModal alloc] init] autorelease];
+    m->w = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 170)
+                                        styleMask:NSTitledWindowMask
+                                          backing:NSBackingStoreBuffered
+                                            defer:NO] autorelease];
+    [m->w setReleasedWhenClosed:NO];
+    [m->w setTitle:title];
+    NSView *cv = [m->w contentView];
+    [cv addSubview:label(NSMakeRect(18, 90, 464, 62), msg)];
+    NSPopUpButton *pop = [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(20, 60, 460, 26) pullsDown:NO] autorelease];
+    for (int i = 0; i < n; i++) {
+        char sz[40] = "size unknown (needs permission)";
+        if (dr[i].size) tt_fmt_size(dr[i].size, sz, sizeof sz);
+        [pop addItemWithTitle:[NSString stringWithFormat:@"%s - %s%s%s", dr[i].path, sz, dr[i].name[0] ? " - " : "", dr[i].name]];
+    }
+    [pop addItemWithTitle:save ? @"A file to write..." : @"An image file..."];
+    [cv addSubview:pop];
+    NSButton *ok = pushButton(btn, m, @selector(pick:), NSMakeRect(318, 14, 162, 30));
+    [ok setTag:1];
+    [ok setKeyEquivalent:@"\r"];
+    [cv addSubview:ok];
+    NSButton *no = pushButton(@"Cancel", m, @selector(pick:), NSMakeRect(220, 14, 92, 30));
+    [no setTag:2];
+    [cv addSubview:no];
+    [m->w center];
+    if ([m run] != 1) return nil;
+    int i = [pop indexOfSelectedItem];
+    if (i < n) return utf8(dr[i].path);
+    if (save) {
+        NSSavePanel *sp = [NSSavePanel savePanel];
+        return [sp runModalForDirectory:nil file:@"tivo-restore.img"] == NSOKButton ? [sp filename] : nil;
+    }
+    NSOpenPanel *op = [NSOpenPanel openPanel];
+    return [op runModal] == NSOKButton && [[op filenames] count] ? [[op filenames] objectAtIndex:0] : nil;
+}
 - (void)backup:(id)s
 {
     if (busy) return;
-    NSOpenPanel *sop = [NSOpenPanel openPanel];
-    [sop setMessage:@"Choose the TiVo image to back up (a drive such as /dev/rdisk4 can be reached with Shift-Command-G on 10.5 and later)"];
-    [sop setPrompt:@"Back Up"];
-    if ([sop runModal] != NSOKButton || ![[sop filenames] count]) return;
-    NSString *src = [[sop filenames] objectAtIndex:0];
+    NSString *src = [self pickDrive:@"Back up" msg:@"Choose the TiVo drive to back up, or an image file. Drives need permission to read; run TiVoTool as an administrator if the size shows as unknown." button:@"Choose Destination..." save:NO];
+    if (!src) return;
     NSSavePanel *sp = [NSSavePanel savePanel];
     NSPopUpButton *pop = [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 260, 26) pullsDown:NO] autorelease];
     [pop addItemsWithTitles:[NSArray arrayWithObjects:@"Raw image (.img)", @"Virtual hard disk (.vhd)", @"mfstools backup (.tbk, compressed)", nil]];
@@ -977,11 +1014,8 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
     [op setMessage:@"Choose the image or .tbk/.bak backup to restore"];
     if ([op runModal] != NSOKButton || ![[op filenames] count]) return;
     NSString *src = [[op filenames] objectAtIndex:0];
-    NSSavePanel *dsp = [NSSavePanel savePanel];
-    [dsp setMessage:@"Choose the file to write. Everything in an existing drive or file you pick is overwritten."];
-    [dsp setPrompt:@"Restore"];
-    if ([dsp runModalForDirectory:nil file:@"tivo-restore.img"] != NSOKButton) return;
-    NSString *dst = [dsp filename];
+    NSString *dst = [self pickDrive:@"Restore to" msg:@"Choose the drive to restore onto, or a file to write. Everything on a drive will be overwritten." button:@"Restore" save:YES];
+    if (!dst) return;
     int dev = [dst hasPrefix:@"/dev/"];
     if (dev && NSRunCriticalAlertPanel(@"Erase and restore this drive?", @"All data on %@ will be overwritten.", @"Cancel", @"Erase and Restore", nil,
                                        dst) != NSAlertAlternateReturn)

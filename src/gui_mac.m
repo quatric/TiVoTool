@@ -404,14 +404,42 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
     });
 }
 
+/* drive picker: the whole drives found, or a file chosen with a panel. save: the file is to be written. */
+- (NSString *)pickDrive:(NSString *)title msg:(NSString *)msg button:(NSString *)btn save:(BOOL)save
+{
+    tt_drive dr[32];
+    int n = tt_list_drives(dr, 32);
+    NSAlert *a = [[NSAlert alloc] init];
+    [a setMessageText:title];
+    [a setInformativeText:msg];
+    NSPopUpButton *pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 420, 26) pullsDown:NO];
+    for (int i = 0; i < n; i++) {
+        char sz[32] = "size unknown (needs permission)";
+        if (dr[i].size) tt_fmt_size(dr[i].size, sz, sizeof sz);
+        [pop addItemWithTitle:[NSString stringWithFormat:@"%s - %s%s%s", dr[i].path, sz, dr[i].name[0] ? " - " : "", dr[i].name]];
+    }
+    [pop addItemWithTitle:save ? @"A file to write..." : @"An image file..."];
+    if (!n) [pop selectItemAtIndex:0];
+    [a setAccessoryView:pop];
+    [a addButtonWithTitle:btn];
+    [a addButtonWithTitle:@"Cancel"];
+    if ([a runModal] != NSAlertFirstButtonReturn) return nil;
+    NSInteger i = [pop indexOfSelectedItem];
+    if (i < n) return [NSString stringWithUTF8String:dr[i].path];
+    if (save) {
+        NSSavePanel *sp = [NSSavePanel savePanel];
+        [sp setNameFieldStringValue:@"tivo-restore.img"];
+        return [sp runModal] == NSFileHandlingPanelOKButton ? [[sp URL] path] : nil;
+    }
+    NSOpenPanel *op = [NSOpenPanel openPanel];
+    return [op runModal] == NSFileHandlingPanelOKButton ? [[op URL] path] : nil;
+}
+
 - (void)backup:(id)s
 {
     if (busy) return;
-    NSOpenPanel *sop = [NSOpenPanel openPanel];
-    [sop setMessage:@"Choose the TiVo image to back up (a drive such as /dev/rdisk4 can be reached with Shift-Command-G)"];
-    [sop setPrompt:@"Back Up"];
-    if ([sop runModal] != NSFileHandlingPanelOKButton) return;
-    NSString *src = [[sop URL] path];
+    NSString *src = [self pickDrive:@"Back up" msg:@"Choose the TiVo drive to back up, or an image file. Drives need permission to read; run TiVoTool as an administrator if the size shows as unknown." button:@"Choose Destination..." save:NO];
+    if (!src) return;
     NSSavePanel *sp = [NSSavePanel savePanel];
     NSPopUpButton *pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 260, 26) pullsDown:NO];
     [pop addItemsWithTitles:@[ @"Raw image (.img)", @"Virtual hard disk (.vhd)", @"mfstools backup (.tbk, compressed)" ]];
@@ -432,12 +460,8 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
     [op setMessage:@"Choose the image or .tbk/.bak backup to restore"];
     if ([op runModal] != NSFileHandlingPanelOKButton) return;
     NSString *src = [[op URL] path];
-    NSSavePanel *dsp = [NSSavePanel savePanel];
-    [dsp setMessage:@"Choose the file to write, or a drive such as /dev/rdisk4 (Shift-Command-G). Everything on a drive will be overwritten."];
-    [dsp setNameFieldStringValue:@"tivo-restore.img"];
-    [dsp setPrompt:@"Restore"];
-    if ([dsp runModal] != NSFileHandlingPanelOKButton) return;
-    NSString *dst = [[dsp URL] path];
+    NSString *dst = [self pickDrive:@"Restore to" msg:@"Choose the drive to restore onto, or a file to write. Everything on a drive will be overwritten." button:@"Restore" save:YES];
+    if (!dst) return;
     int dev = [dst hasPrefix:@"/dev/"];
     if (dev) {
         NSAlert *a = [[NSAlert alloc] init];

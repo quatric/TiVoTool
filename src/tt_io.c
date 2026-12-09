@@ -500,3 +500,52 @@ tt_src *tt_src_zip(tt_src *u, char *name, size_t nl)
     if (method == 8) return tt_src_inflate(u, data, data + csize, 1, (int64_t)usize);
     return NULL;
 }
+
+/* ---------------------------------------------------------------- drive list */
+#ifdef __APPLE__
+/* "diskutil info /dev/diskN" (text, present since Mac OS X 10.3): returns 0 for an internal disk */
+static int drive_info(int n, char *name, size_t nn)
+{
+    char cmd[80], line[256];
+    int internal = 0;
+    snprintf(cmd, sizeof cmd, "diskutil info /dev/disk%d 2>/dev/null", n);
+    FILE *f = popen(cmd, "r");
+    if (!f) return 1;
+    while (fgets(line, sizeof line, f)) {
+        char *c = strchr(line, ':');
+        if (!c) continue;
+        *c = 0;
+        c++;
+        while (*c == ' ') c++;
+        c[strcspn(c, "\r\n")] = 0;
+        if (!strcmp(line, "Internal") && !strncmp(c, "Yes", 3)) internal = 1;
+        if ((!strcmp(line, "Device / Media Name") || !strcmp(line, "Media Name")) && !name[0]) snprintf(name, nn, "%s", c);
+    }
+    pclose(f);
+    return !internal;
+}
+int tt_list_drives(tt_drive *d, int max)
+{
+    int cnt = 0;
+    for (int i = 0; i < 32 && cnt < max; i++) {
+        char p[32];
+        struct stat st;
+        snprintf(p, sizeof p, "/dev/rdisk%d", i);
+        if (stat(p, &st)) continue;
+        tt_drive *x = &d[cnt];
+        memset(x, 0, sizeof *x);
+        snprintf(x->path, sizeof x->path, "%s", p);
+        if (!drive_info(i, x->name, sizeof x->name)) continue;
+        tt_fd f = tt_fd_open(p, 0);
+        if (f != TT_BADFD) {
+            int64_t sz = 0; uint32_t bs = 512;
+            if (tt_fd_is_device(f, &sz, &bs)) x->size = (uint64_t)sz;
+            tt_fd_close(f);
+        }
+        cnt++;
+    }
+    return cnt;
+}
+#else
+int tt_list_drives(tt_drive *d, int max) { (void)d; (void)max; return 0; }
+#endif
