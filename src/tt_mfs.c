@@ -1033,3 +1033,64 @@ int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n)
     snprintf(msg, n, "%d zone maps rebuilt, %d with a different layout", idx, bad);
     return bad;
 }
+
+/* ------------------------------------------------------------------ editing */
+/* Replace the contents of an existing MFS file in place. The new data must fit the file's current allocation (growing a file is
+ * not supported). The data sectors are written first, then the inode (and its mirror sector) with a fresh checksum. The
+ * transaction log is not touched. The disk must have been opened for writing. */
+int tt_mfs_replace(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el)
+{
+    int le = m->lsb;
+    if (m->hk) { snprintf(err, el, "this image is not editable (backup stream)"); return -1; }
+    if (!strncmp(path, "/MFS/", 5)) path += 4;
+    uint32_t fsid = tt_mfs_resolve(m, path);
+    if (!fsid) { snprintf(err, el, "no such file in MFS: %s", path); return -1; }
+    /* find the inode number as well as the inode */
+    uint32_t base = (uint32_t)((uint64_t)fsid * MFS_FSID_HASH) & (m->inodes - 1), n = base;
+    tt_inode in;
+    int found = 0;
+    do {
+        if (tt_mfs_inode_by_num(m, n, &in)) break;
+        if (in.fsid == fsid && in.refcount) { found = 1; break; }
+        if (!(in.flags & INODE_CHAINED)) break;
+        n = (n + 1) % m->inodes;
+    } while (n != base);
+    if (!found) { snprintf(err, el, "inode for %s not found", path); return -1; }
+    if (in.type != 1 && in.type != 8) { snprintf(err, el, "%s is not a file (type %d); only files and database objects can be replaced", path, in.type); return -1; }
+    if (!crc_ok(in.raw, 512, 48, le)) { snprintf(err, el, "the inode checksum does not verify; refusing to write"); return -1; }
+    uint64_t sec = inode_sector(m, n);
+    uint8_t raw[512];
+    memcpy(raw, in.raw, 512);
+    if (in.flags & (INODE_DATA | INODE_DATA2)) {
+        if (len > 512 - 0x3c) { snprintf(err, el, "the file is stored inside its inode and holds at most %d bytes", 512 - 0x3c); return -1; }
+        memset(raw + 0x3c, 0, 512 - 0x3c);
+        memcpy(raw + 0x3c, data, len);
+    } else {
+        uint64_t cap = 0;
+        for (uint32_t i = 0; i < in.numblocks; i++) {
+            size_t esz = m->is64 ? 12 : 8;
+            if (0x3c + (size_t)(i + 1) * esz > 512) break;
+            const uint8_t *e = in.raw + 0x3c + (size_t)i * esz;
+            cap += (uint64_t)g32(e + (m->is64 ? 8 : 4), le) * 512;
+        }
+        if (len > cap) { snprintf(err, el, "the new data (%llu bytes) does not fit the file's allocation (%llu bytes); growing a file is not supported", (unsigned long long)len, (unsigned long long)cap); return -1; }
+        const uint8_t *src = data;
+        size_t left = len;
+        uint8_t zero[512];
+        for (uint32_t i = 0; i < in.numblocks && left; i++) {
+            size_t esz = m->is64 ? 12 : 8;
+            const uint8_t *e = in.raw + 0x3c + (size_t)i * esz;
+            uint64_t rs = m->is64 ? gsec64(e, le) : g32(e, le), rc = g32(e + (m->is64 ? 8 : 4), le);
+            for (uint64_t k = 0; k < rc && left; k++) {
+                if (left >= 512) { if (vol_write(m, rs + k, src, 1)) { snprintf(err, el, "write failed"); return -1; } src += 512; left -= 512; }
+                else { memset(zero, 0, 512); memcpy(zero, src, left); if (vol_write(m, rs + k, zero, 1)) { snprintf(err, el, "write failed"); return -1; } left = 0; }
+            }
+        }
+    }
+    p32(raw + 24, (uint32_t)len, le);
+    crc_set(raw, 512, 48, le);
+    uint8_t two[1024];
+    memcpy(two, raw, 512); memcpy(two + 512, raw, 512);
+    if (vol_write(m, sec, two, 2)) { snprintf(err, el, "writing the inode failed"); return -1; }
+    return 0;
+}

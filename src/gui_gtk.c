@@ -310,6 +310,39 @@ static void on_extract_all(GtkWidget *w, gpointer u)
     g_free(to);
     start_job(j, "Extracting everything...");
 }
+/* Replace With File...: warn (with a "Don't tell me this again" box), pick a file, edit the image */
+static void on_replace(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    char *path = NULL, pv[16] = "";
+    int dir;
+    uint64_t size;
+    if (!g_img || !selected(&path, &dir, &size)) return;
+    if (dir) { g_free(path); return; }
+    if (!(tt_pref_get("edit_warning", pv, sizeof pv) && !strcmp(pv, "off"))) {
+        GtkWidget *dlg = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE, "%s", TT_EDIT_WARNING);
+        gtk_dialog_add_buttons(GTK_DIALOG(dlg), "_Cancel", GTK_RESPONSE_CANCEL, "_Edit", GTK_RESPONSE_YES, NULL);
+        GtkWidget *cb = gtk_check_button_new_with_label("Don't tell me this again");
+        gtk_box_pack_start(GTK_BOX(gtk_message_dialog_get_message_area(GTK_MESSAGE_DIALOG(dlg))), cb, FALSE, FALSE, 4);
+        gtk_widget_show(cb);
+        int r = gtk_dialog_run(GTK_DIALOG(dlg));
+        if (r == GTK_RESPONSE_YES && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(cb))) tt_pref_set("edit_warning", "off");
+        gtk_widget_destroy(dlg);
+        if (r != GTK_RESPONSE_YES) { g_free(path); return; }
+    }
+    char *f = choose("Replace with file", GTK_FILE_CHOOSER_ACTION_OPEN, "_Replace");
+    if (!f) { g_free(path); return; }
+    gchar *data = NULL; gsize len = 0;
+    if (!g_file_get_contents(f, &data, &len, NULL)) { alert("Edit failed", "Cannot read that file.", GTK_MESSAGE_ERROR); g_free(f); g_free(path); return; }
+    g_free(f);
+    char image[1100], err[300] = "", done[1100] = "";
+    snprintf(image, sizeof image, "%s", g_img->path);
+    tt_image_close(g_img); g_img = NULL;
+    int rc = tt_edit_file(image, path, data, len, NULL, done, sizeof done, err, sizeof err);
+    if (rc) { tt_sfx(TT_SFX_ERROR); alert("Edit failed", err, GTK_MESSAGE_ERROR); open_path(image); }
+    else { open_path(done); char m[1300]; snprintf(m, sizeof m, "Replaced %s (%lu bytes) in %s", path, (unsigned long)len, done); set_status(m); }
+    g_free(data); g_free(path);
+}
 /* right-click in the image browser: select the row under the pointer, then Extract / Extract All */
 static gboolean on_view_click(GtkWidget *wd, GdkEventButton *ev, gpointer u)
 {
@@ -326,7 +359,11 @@ static gboolean on_view_click(GtkWidget *wd, GdkEventButton *ev, gpointer u)
     g_signal_connect(b, "activate", G_CALLBACK(on_extract_all), NULL);
     gtk_widget_set_sensitive(a, g_img != NULL && tp != NULL);
     gtk_widget_set_sensitive(b, g_img != NULL);
+    GtkWidget *c = gtk_menu_item_new_with_label("Replace With File...");
+    g_signal_connect(c, "activate", G_CALLBACK(on_replace), NULL);
+    gtk_widget_set_sensitive(c, g_img != NULL && tp != NULL);
     gtk_menu_shell_append(GTK_MENU_SHELL(m), a); gtk_menu_shell_append(GTK_MENU_SHELL(m), b);
+    gtk_menu_shell_append(GTK_MENU_SHELL(m), gtk_separator_menu_item_new()); gtk_menu_shell_append(GTK_MENU_SHELL(m), c);
     gtk_widget_show_all(m);
     gtk_menu_popup_at_pointer(GTK_MENU(m), (GdkEvent *)ev);
     return TRUE;

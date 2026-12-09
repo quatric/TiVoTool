@@ -14,7 +14,7 @@
 #include "tt.h"
 #include "updater.h"
 
-enum { ID_OPEN = 100, ID_EXTRACT, ID_VIEW, ID_BACKUP, ID_RESTORE, ID_SHARE, ID_INFO, ID_CANCEL, ID_SOUND, ID_DISCORD, ID_ABOUT, ID_TREE, ID_TIVO, ID_EXTRACTALL, ID_DRIVE0 = 300 };
+enum { ID_OPEN = 100, ID_EXTRACT, ID_VIEW, ID_BACKUP, ID_RESTORE, ID_SHARE, ID_INFO, ID_CANCEL, ID_SOUND, ID_DISCORD, ID_ABOUT, ID_TREE, ID_TIVO, ID_EXTRACTALL, ID_REPLACE, ID_DRIVE0 = 300 };
 #define WM_PROG (WM_APP + 1)
 #define WM_DONE (WM_APP + 2)
 
@@ -245,6 +245,62 @@ static void do_restore(HWND w)
     start_job(&j, "Restoring...");
 }
 
+/* The edit warning. Uses a task dialog with a "Don't tell me this again" box when comctl32 v6 is loaded, else a plain Yes/No box. */
+static int confirm_edit(HWND w)
+{
+    char pv[16] = "";
+    if (tt_pref_get("edit_warning", pv, sizeof pv) && !strcmp(pv, "off")) return 1;
+    wchar_t msg[400];
+    to16(TT_EDIT_WARNING, msg, 400);
+    typedef HRESULT (WINAPI *tdi_t)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
+    HMODULE cc = LoadLibraryA("comctl32.dll");
+    tdi_t tdi = cc ? (tdi_t)GetProcAddress(cc, "TaskDialogIndirect") : NULL;
+    if (tdi) {
+        TASKDIALOGCONFIG c;
+        memset(&c, 0, sizeof c);
+        c.cbSize = sizeof c; c.hwndParent = w;
+        c.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+        c.pszWindowTitle = L"Edit this image?";
+        c.pszMainIcon = TD_WARNING_ICON;
+        c.pszContent = msg;
+        c.pszVerificationText = L"Don't tell me this again";
+        int btn = 0; BOOL chk = FALSE;
+        if (SUCCEEDED(tdi(&c, &btn, NULL, &chk))) {
+            if (btn == IDYES && chk) tt_pref_set("edit_warning", "off");
+            return btn == IDYES;
+        }
+    }
+    return MessageBoxW(w, msg, L"Edit this image?", MB_YESNO | MB_ICONWARNING) == IDYES;
+}
+
+static void do_replace(HWND w)
+{
+    node *n = selected();
+    if (!g_img || !n || n->dir) return;
+    if (!confirm_edit(w)) return;
+    wchar_t f[MAX_PATH] = L"";
+    if (!pick_file(w, f, 0, L"All files\0*.*\0")) return;
+    char lp[1100], image[1100], mp[1200], err[300] = "", done[1100] = "";
+    to8(f, lp, sizeof lp);
+    snprintf(image, sizeof image, "%s", g_img->path);
+    snprintf(mp, sizeof mp, "%s", n->path);
+    FILE *fp = fopen(lp, "rb");
+    if (!fp) { MessageBoxA(w, "Cannot read that file.", "Edit failed", MB_ICONERROR); return; }
+    fseek(fp, 0, SEEK_END); long l = ftell(fp); fseek(fp, 0, SEEK_SET);
+    uint8_t *d = malloc(l > 0 ? (size_t)l : 1);
+    if (!d || (l > 0 && fread(d, 1, (size_t)l, fp) != (size_t)l)) { fclose(fp); free(d); MessageBoxA(w, "Cannot read that file.", "Edit failed", MB_ICONERROR); return; }
+    fclose(fp);
+    tt_image_close(g_img); g_img = NULL;
+    TreeView_DeleteAllItems(g_tree);
+    int rc = tt_edit_file(image, mp, d, (size_t)l, NULL, done, sizeof done, err, sizeof err);
+    free(d);
+    wchar_t wp[1100];
+    if (rc) { tt_sfx(TT_SFX_ERROR); MessageBoxA(w, err, "Edit failed", MB_ICONERROR); to16(image, wp, 1100); }
+    else to16(done, wp, 1100);
+    open_path(wp);
+    if (!rc) { char m[1300]; snprintf(m, sizeof m, "Replaced %s (%ld bytes) in %s", mp, l, done); status(m); }
+}
+
 static void do_info(HWND w)
 {
     if (!g_img) return;
@@ -283,6 +339,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             j.dir = n->dir; j.size = n->size; j.kind = 3;
             start_job(&j, "Extracting...");
         } break;
+        case ID_REPLACE: do_replace(w); break;
         case ID_EXTRACTALL: {   /* the whole volume into a folder */
             wchar_t d[MAX_PATH];
             if (!g_img || !pick_folder(w, d)) break;
@@ -335,6 +392,8 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             HMENU pm = CreatePopupMenu();
             AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_EXTRACT, L"Extract...");
             AppendMenuW(pm, MF_STRING | (g_img ? 0 : MF_GRAYED), ID_EXTRACTALL, L"Extract All...");
+            AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_REPLACE, L"Replace With File...");
             TrackPopupMenu(pm, TPM_RIGHTBUTTON, pt.x, pt.y, 0, w, NULL);
             DestroyMenu(pm);
             return 0;

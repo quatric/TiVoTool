@@ -22,6 +22,20 @@ static void apm(int i, int n, uint32_t start, uint32_t cnt, const char *name, co
     strcpy((char *)e + 16, name); strcpy((char *)e + 48, type); p32(e + 88, 0x33);
 }
 
+static uint32_t ctab[256];
+static uint32_t icrc(const uint8_t *d)
+{
+    if (!ctab[1]) for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; ctab[i] = c; }
+    static const uint8_t pat[4] = {0xde, 0xad, 0xf0, 0x0d};
+    uint32_t c = 0;
+    for (int i = 0; i < 512; i++) { uint8_t b = (i >= 48 && i < 52) ? pat[i - 48] : d[i]; c = ctab[(c ^ b) & 0xff] ^ ((c >> 8) & 0x00FFFFFF); }
+    return c;
+}
+static void inode_crc(uint32_t fsid)
+{
+    uint8_t *e = vol(64 + ((fsid * 0x106d9) & 127) * 2);
+    p32(e + 48, icrc(e));
+}
 static void inode(uint32_t fsid, int type, uint32_t size, uint32_t flags, uint32_t nb, const uint32_t *runs, uint32_t bs, uint32_t bu, int chained)
 {
     uint32_t n = (fsid * 0x106d9) & 127;
@@ -30,6 +44,7 @@ static void inode(uint32_t fsid, int type, uint32_t size, uint32_t flags, uint32
     p32(e, fsid); p32(e + 4, 1); p32(e + 16, n); p32(e + 24, size); p32(e + 28, bs); p32(e + 32, bu); p32(e + 36, 1700000000);
     e[40] = type; p32(e + 44, 0x91231ebc); p32(e + 52, flags | (chained ? 0x80000000u : 0)); p32(e + 56, nb);
     for (uint32_t i = 0; i < nb; i++) { p32(e + 60 + i * 8, runs[i * 2]); p32(e + 64 + i * 8, runs[i * 2 + 1]); }
+    p32(e + 48, icrc(e));
 }
 static uint8_t *dirbuf(uint8_t *e, int *len)
 {
@@ -48,6 +63,7 @@ static void inline_dir(uint32_t fsid, uint8_t *d, int len, int chained)
     inode(fsid, 4, len, 0x40000000u, 0, NULL, 0, 0, chained);
     uint32_t n = (fsid * 0x106d9) & 127;
     memcpy(vol(64 + n * 2) + 0x3c, d, len);
+    inode_crc(fsid);
 }
 
 int main(int argc, char **argv)

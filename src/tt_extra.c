@@ -189,3 +189,58 @@ void tt_discord_presence(const char *state, const char *details)
 #endif
 }
 
+
+/* ------------------------------------------------------------ settings file */
+static void pref_path(char *o, size_t n)
+{
+    const char *h = getenv("TIVOTOOL_HOME");
+    if (h) { snprintf(o, n, "%s/settings", h); return; }
+    h = getenv("HOME");
+    if (!h) h = getenv("USERPROFILE");
+    snprintf(o, n, "%s/.tivotool/settings", h ? h : ".");
+}
+int tt_pref_get(const char *key, char *out, size_t n)
+{
+    char p[1100], line[400];
+    pref_path(p, sizeof p);
+    FILE *f = fopen(p, "r");
+    if (!f) return 0;
+    size_t kl = strlen(key);
+    int found = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, key, kl) && line[kl] == '=') {
+            line[strcspn(line, "\r\n")] = 0;
+            snprintf(out, n, "%s", line + kl + 1);
+            found = 1; break;
+        }
+    }
+    fclose(f);
+    return found;
+}
+int tt_pref_set(const char *key, const char *val)
+{
+    char p[1100], line[400], old[8192] = "", dir[1100];
+    pref_path(p, sizeof p);
+    FILE *f = fopen(p, "r");
+    size_t kl = strlen(key), ol = 0;
+    while (f && fgets(line, sizeof line, f)) {
+        if (!strncmp(line, key, kl) && line[kl] == '=') continue;
+        if (ol + strlen(line) < sizeof old) { strcpy(old + ol, line); ol += strlen(line); }
+    }
+    if (f) fclose(f);
+    snprintf(dir, sizeof dir, "%s", p);
+    char *sl = strrchr(dir, '/');
+    if (sl) { *sl = 0;
+#ifdef _WIN32
+        _mkdir(dir);
+#else
+        mkdir(dir, 0755);
+#endif
+    }
+    f = fopen(p, "w");
+    if (!f) return -1;
+    fputs(old, f);
+    if (val) fprintf(f, "%s=%s\n", key, val);
+    fclose(f);
+    return 0;
+}

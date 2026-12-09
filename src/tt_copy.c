@@ -508,3 +508,59 @@ int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *er
     }
     return tt_backup(src, dst, o, err, el);
 }
+
+/* ------------------------------------------------------------------ editing a file inside an image or backup */
+static int edit_in_disk(const char *path, const char *mfs_path, const void *data, size_t len, char *err, size_t el)
+{
+    tt_disk *d = tt_disk_open(path, 1, NULL, err, el);
+    if (!d) return -1;
+    tt_mfs *m = tt_mfs_open(d, err, el);
+    int rc = -1;
+    if (m) { rc = tt_mfs_replace(m, mfs_path, data, len, err, el); tt_mfs_close(m); }
+    tt_disk_close(d);
+    return rc;
+}
+int tt_edit_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el)
+{
+    uint8_t h[16] = {0};
+    FILE *f = fopen(image, "rb");
+    if (!f) { snprintf(err, el, "cannot open %s", image); return -1; }
+    size_t got = fread(h, 1, sizeof h, f);
+    fclose(f);
+    (void)got;
+    if (!memcmp(h, "conectix", 8)) { snprintf(err, el, "dynamic VHDs cannot be edited in place (fixed VHDs and raw images can); restore it to a raw image first"); return -1; }
+    int live = !memcmp(h, "MFSLIVEV", 8), v1 = !memcmp(h, "TBAK", 4) || !memcmp(h, "KABT", 4), v3 = !memcmp(h, "TBK3", 4) || !memcmp(h, "3KBT", 4);
+    if (v3) { snprintf(err, el, "TBK3 backups cannot be restored yet, so they cannot be edited"); return -1; }
+    if (!live && !v1) {
+        if (done_path) snprintf(done_path, dn, "%s", image);
+        return edit_in_disk(image, mfs_path, data, len, err, el);
+    }
+    /* a backup: restore to a temporary image beside it, edit that, write a new backup, remove the temporary image */
+    char out[1100], tmp[1100], base[1000], *dot;
+    if (out_backup) snprintf(out, sizeof out, "%s", out_backup);
+    else {
+        snprintf(base, sizeof base, "%s", image);
+        dot = strrchr(base, '.');
+        char ext[16];
+        snprintf(ext, sizeof ext, "%s", dot ? dot : ".tbk");
+        if (dot) *dot = 0;
+        snprintf(out, sizeof out, "%s-edited%s", base, ext);
+    }
+    snprintf(tmp, sizeof tmp, "%s.editing.img", out);
+    tt_copy_opts o;
+    memset(&o, 0, sizeof o);
+    o.fmt = TT_OUT_RAW; o.swab_out = -1; o.level = 6;
+    int rc = tt_restore(image, tmp, &o, err, el);
+    if (!rc) rc = edit_in_disk(tmp, mfs_path, data, len, err, el);
+    if (!rc) {
+        memset(&o, 0, sizeof o);
+        o.swab_out = -1; o.level = 6;
+        const char *oe = strrchr(out, '.');
+        o.fmt = live ? TT_OUT_LIVE : (oe && !strcasecmp(oe, ".bak") ? TT_OUT_BAK : TT_OUT_TBK);
+        rc = tt_backup(tmp, out, &o, err, el);
+    }
+    remove(tmp);
+    if (rc) remove(out);
+    else if (done_path) snprintf(done_path, dn, "%s", out);
+    return rc;
+}

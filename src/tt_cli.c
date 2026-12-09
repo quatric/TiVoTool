@@ -38,6 +38,7 @@ static void usage(void)
         "usage: tivotool <command> [options]\n\n"
         "  info <image>                      partitions, MFS and ext summary\n"
         "  ls <image> [path]                 list files (paths start with /MFS or /<n>-<partition>)\n"
+        "  put <image> <mfs path> <file>     replace an MFS file's contents (img, fixed vhd in place; tbk/bak to a new -edited backup); --yes skips the warning\n"
         "  cat <image> <path>                write a file to stdout\n"
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
         "  backup <disk> <out> [-f raw|vhd|tbk|live] [--swab|--no-swab]\n"
@@ -278,6 +279,36 @@ static int cmd_mfsexpand(int argc, char **argv)
     if (!rc && !apply) printf("dry run only: nothing was written. Re-run with --apply to change the disk (back it up first).\n");
     tt_disk_close(d);
     return rc ? 1 : 0;
+}
+
+static int cmd_put(int argc, char **argv)
+{
+    /* put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--out new-backup]: replace an MFS file's contents */
+    const char *pos[3]; int np = 0, yes = 0; const char *out = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--yes")) yes = 1;
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
+        else if (np < 3) pos[np++] = argv[i];
+    }
+    if (np < 3) { fprintf(stderr, "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--out edited-backup]\n"); return 2; }
+    char pref[16] = "";
+    if (!yes && !(tt_pref_get("edit_warning", pref, sizeof pref) && !strcmp(pref, "off"))) {
+        fprintf(stderr, "%s [y/N] ", TT_EDIT_WARNING);
+        char a[16] = "";
+        if (!fgets(a, sizeof a, stdin) || (a[0] != 'y' && a[0] != 'Y')) { fprintf(stderr, "tivotool: not changed\n"); return 1; }
+    }
+    FILE *f = fopen(pos[2], "rb");
+    if (!f) { fprintf(stderr, "tivotool: cannot open %s\n", pos[2]); return 1; }
+    fseek(f, 0, SEEK_END); long l = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *d = malloc(l > 0 ? (size_t)l : 1);
+    if (!d || (l > 0 && fread(d, 1, (size_t)l, f) != (size_t)l)) { fclose(f); free(d); fprintf(stderr, "tivotool: cannot read %s\n", pos[2]); return 1; }
+    fclose(f);
+    char e[300] = "", done[1100] = "";
+    int rc = tt_edit_file(pos[0], pos[1], d, (size_t)l, out, done, sizeof done, e, sizeof e);
+    free(d);
+    if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+    printf("replaced %s (%ld bytes) in %s\n", pos[1], l, done);
+    return 0;
 }
 
 static int cmd_verify(int argc, char **argv)
@@ -527,6 +558,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "backup")) return cmd_backup(argc, argv);
     if (!strcmp(c, "restore") || !strcmp(c, "convert")) return cmd_restore(argc, argv);
     if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
+    if (!strcmp(c, "put")) return cmd_put(argc, argv);
     if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
     if (!strcmp(c, "verify")) return cmd_verify(argc, argv);
     if (!strcmp(c, "tivo")) return cmd_tivo(argc, argv);

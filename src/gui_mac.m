@@ -273,6 +273,37 @@ void tt_mac_tivo_show(void);
         });
     });
 }
+/* Replace With File...: edit an MFS file in place (see tt_edit_file). Warns first; the box remembers "don't tell me again". */
+- (void)replaceFile:(id)s
+{
+    TTNode *n = [self selected];
+    if (!img || !n || n->isDir || busy) return;
+    char pv[16] = "";
+    if (!(tt_pref_get("edit_warning", pv, sizeof pv) && !strcmp(pv, "off"))) {
+        NSAlert *a = [[NSAlert alloc] init];
+        [a setMessageText:@"Edit this image?"];
+        [a setInformativeText:[NSString stringWithUTF8String:TT_EDIT_WARNING]];
+        [a addButtonWithTitle:@"Edit"];
+        [a addButtonWithTitle:@"Cancel"];
+        [a setShowsSuppressionButton:YES];
+        [[a suppressionButton] setTitle:@"Don't tell me this again"];
+        NSInteger r = [a runModal];
+        if ([[a suppressionButton] state] == NSOnState && r == NSAlertFirstButtonReturn) tt_pref_set("edit_warning", "off");
+        if (r != NSAlertFirstButtonReturn) return;
+    }
+    NSOpenPanel *op = [NSOpenPanel openPanel];
+    [op setPrompt:@"Replace With This File"];
+    if ([op runModal] != NSFileHandlingPanelOKButton) return;
+    NSData *d = [NSData dataWithContentsOfFile:[[op URL] path]];
+    if (!d) { [self alert:@"Cannot read the file" text:[[op URL] path]]; return; }
+    NSString *image = [NSString stringWithUTF8String:img->path], *mp = n->path;
+    char err[300] = "", done[1100] = "";
+    tt_image_close(img); img = NULL; root = nil; [outline reloadData];
+    int rc = tt_edit_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err);
+    if (rc) { tt_sfx(TT_SFX_ERROR); [self alert:@"Edit failed" text:[NSString stringWithUTF8String:err]]; [self openPath:image]; return; }
+    [self openPath:[NSString stringWithUTF8String:done]];
+    [self setStatus:[NSString stringWithFormat:@"Replaced %@ (%lu bytes) in %s", n->name, (unsigned long)[d length], done]];
+}
 /* right-click menu: the row under the pointer becomes the selection first */
 - (void)menuNeedsUpdate:(NSMenu *)m
 {
@@ -530,6 +561,8 @@ static void *serve_thread(void *p)
     [cm addItemWithTitle:@"Extract All..." action:@selector(extractAll:) keyEquivalent:@""];
     [cm addItem:[NSMenuItem separatorItem]];
     [cm addItemWithTitle:@"View Recording" action:@selector(viewSelected:) keyEquivalent:@""];
+    [cm addItem:[NSMenuItem separatorItem]];
+    [cm addItemWithTitle:@"Replace With File..." action:@selector(replaceFile:) keyEquivalent:@""];
     for (NSMenuItem *mi in [cm itemArray]) [mi setTarget:self];
     [outline setMenu:cm];
     [outline setDataSource:self];

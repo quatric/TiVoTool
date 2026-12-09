@@ -148,6 +148,7 @@ int tt_mfs_expand_plan(tt_disk *d, tt_expand_plan *out);
 int tt_apm_add(tt_disk *d, const char *name, const char *type, uint64_t start, uint64_t sectors, char *err, size_t el); /* returns the new partition number */
 int tt_mfs_expand_apply(tt_disk *d, int dry, char *msg, size_t n);
 int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n);
+int tt_mfs_replace(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el); /* edit a file in place (must fit its allocation) */
 int tt_mfs_verify(tt_mfs *m, char *msg, size_t n); /* >0: bad checksums, <0: unsupported */
 int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, int dry, char *err, size_t el);
 
@@ -195,6 +196,16 @@ int tt_backup(const char *src, const char *dst, const tt_copy_opts *o, char *err
 int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el);
 
 int tt_vhd_footer(uint64_t size, uint8_t out[512]);
+
+/* Editing. The warning every front end shows before an edit, word for word. */
+#define TT_EDIT_WARNING "Later Series 2 and up need a modification to the PROM chip in order to load some of the modified assets. Are you sure you want to do this?"
+/* Replace the contents of an MFS file inside an image. .img and fixed .vhd are edited in place; .tbk/.bak backups are restored to a
+ * temporary image next to them, edited, and written as a NEW backup (out_backup, or "<name>-edited.<ext>" when NULL) so the
+ * original is never overwritten. The edited file's path is copied to done_path. */
+int tt_edit_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el);
+/* tiny settings file (~/.tivotool/settings, key=value); used for "don't show this warning again" */
+int tt_pref_get(const char *key, char *out, size_t n);   /* 1 when set */
+int tt_pref_set(const char *key, const char *val);       /* 0 on success; NULL val removes the key */
 
 /* ------------------------------------------------------------ extras */
 int tt_http_serve(tt_image *img, int port, const char *bindaddr, volatile int *stop, char *err, size_t el);
