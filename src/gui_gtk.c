@@ -355,7 +355,7 @@ static GtkWidget *btn(GtkWidget *box, const char *t, GCallback cb)
 }
 
 
-/* ---- TiVo window: find, remote keys, Now Playing + download, HMO share (untested: GTK was not available to compile against) */
+/* ---- TiVo window: find, remote keys, Now Playing + download, HMO share */
 static GtkWidget *tv_win, *tv_ip, *tv_mak, *tv_msg, *tv_tree, *tv_hmo;
 static GtkListStore *tv_store;
 static tt_np_item *tv_items;

@@ -75,8 +75,6 @@ clean:
 .PHONY: all test clean
 
 # Linux GUI (needs GTK 3 development files): make gtk
-ifeq ($(UNAME_S),Linux)
 gtk: $(BUILD)/TiVoTool-gtk
 $(BUILD)/TiVoTool-gtk: $(COREOBJ) src/gui_gtk.c
 	$(CC) $(CFLAGS) $(shell pkg-config --cflags gtk+-3.0) $^ $(LDLIBS) $(shell pkg-config --libs gtk+-3.0) -lpthread -o $@
-endif

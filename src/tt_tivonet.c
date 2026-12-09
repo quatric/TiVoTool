@@ -243,8 +243,11 @@ int tt_tivo_remote_legacy(const char *ip, const char *const *keys, int n, int de
 {
     if (!valid_host(ip)) { seterr(err, el, "bad address %s", ip); return -1; }
     const char *rp = getenv("TT_TIVO_REMOTE_PORT"); /* tests only */
-    sock_t s = tcp_connect(ip, rp ? atoi(rp) : 31339, 5);
-    if (s == INVALID_SOCKET) { seterr(err, el, "cannot reach %s on port 31339 (enable Settings > Remote > Network Remote Control on the TiVo)", ip); return -1; }
+    char host[128]; snprintf(host, sizeof host, "%s", ip);
+    char *colon = strchr(host, ':'); if (colon && !strchr(colon + 1, ':')) *colon = 0; /* an address pasted with a web port still reaches the remote port */
+    int port = rp ? atoi(rp) : 31339;
+    sock_t s = tcp_connect(host, port, 5);
+    if (s == INVALID_SOCKET) { if (err && el) snprintf(err, el, "cannot reach %s on port %d (enable Settings > Remote > Network Remote Control on the TiVo)", host, port); return -1; }
     char rep[256];
     recv(s, rep, sizeof rep - 1, 0); /* banner, if any */
     for (int i = 0; i < n; i++) {
@@ -554,7 +557,7 @@ int tt_tivo_download(const char *ip, const char *mak, const char *url, const cha
     char qu[1300], qo[700], qj[700], qa[460], up[420], cmd[3400];
     shq(full, qu, sizeof qu); shq(out, qo, sizeof qo); shq(tmpjar, qj, sizeof qj);
     snprintf(up, sizeof up, "tivo:%s", mak); shq(up, qa, sizeof qa);
-    snprintf(cmd, sizeof cmd, "curl -ksSfL --digest -u %s -c %s -b %s --progress-bar -o %s %s", qa, qj, qj, qo, qu);
+    snprintf(cmd, sizeof cmd, "curl -ksSfL --retry 4 --retry-delay 2 --digest -u %s -c %s -b %s --progress-bar -o %s %s", qa, qj, qj, qo, qu);
     int r = system(cmd);
     remove(tmpjar);
     if (r) { seterr(err, el, "download failed (the TiVo may refuse copy-protected shows or be busy)%s", ""); return -1; }
