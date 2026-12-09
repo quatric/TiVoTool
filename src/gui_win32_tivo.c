@@ -252,7 +252,7 @@ void tt_win_tivo_show(HWND parent)
     INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_TAB_CLASSES}; InitCommonControlsEx(&icc);
     HWND tabs = CreateWindowA(WC_TABCONTROLA, "", WS_CHILD | WS_VISIBLE | TCS_FOCUSNEVER, 12, 4, 360, 26, g_w, (HMENU)(UINT_PTR)C_TABS, hi, NULL);
     TCITEMA ti = {0}; ti.mask = TCIF_TEXT;
-    ti.pszText = (char *)"Remote && Recordings"; TabCtrl_InsertItem(tabs, 0, &ti);
+    ti.pszText = (char *)"Remote and Recordings"; TabCtrl_InsertItem(tabs, 0, &ti);
     ti.pszText = (char *)"Account Status"; TabCtrl_InsertItem(tabs, 1, &ti);
     MK("STATIC", "TiVo service number (TSN), from the sticker at the back of the TiVo:", 0, 40, 36, 700, 20, C_TSLBL);
     g_tsn = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 40, 64, 300, 26, C_TSN);
