@@ -597,7 +597,7 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
 
 @interface TTApp : NSObject {
     NSWindow *win;
-    NSOutlineView *outline;
+    NSOutlineView *tree;
     NSTextField *status;
     NSProgressIndicator *bar;
     NSButton *cancelBtn;
@@ -689,7 +689,7 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
     root->name = [[p lastPathComponent] retain];
     root->path = [@"/" retain];
     root->isDir = YES;
-    [outline reloadData];
+    [tree reloadData];
     [win setTitle:[NSString stringWithFormat:@"TiVoTool - %@", [p lastPathComponent]]];
     [self setStatus:utf8(img->info)];
     tt_sfx(TT_SFX_OPEN);
@@ -790,8 +790,8 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
 }
 - (TTNode *)selected
 {
-    int r = [outline selectedRow];
-    return r < 0 ? nil : [outline itemAtRow:r];
+    int r = [tree selectedRow];
+    return r < 0 ? nil : [tree itemAtRow:r];
 }
 /* a = {node, dest, ok text, failed text} */
 - (void)extractJob:(NSArray *)a
@@ -859,7 +859,7 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
     img = NULL;
     [root release];
     root = nil;
-    [outline reloadData];
+    [tree reloadData];
     int rc = tt_edit_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err);
     if (rc) {
         tt_sfx(TT_SFX_ERROR);
@@ -873,8 +873,8 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
 /* right-click menu: the row under the pointer becomes the selection first */
 - (void)menuNeedsUpdate:(NSMenu *)m
 {
-    int r = [outline clickedRow];
-    if (r >= 0) [outline selectRow:r byExtendingSelection:NO];
+    int r = [tree clickedRow];
+    if (r >= 0) [tree selectRow:r byExtendingSelection:NO];
 }
 /* a = {node, out path} */
 - (void)viewJob:(NSArray *)a
@@ -1108,7 +1108,7 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
     NSScrollView *sv = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, 40, 1000, 570)] autorelease];
     [sv setHasVerticalScroller:YES];
     [sv setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    outline = [[[NSOutlineView alloc] initWithFrame:[sv bounds]] autorelease];
+    tree = [[[NSOutlineView alloc] initWithFrame:[sv bounds]] autorelease];
     NSString *cid[4] = {@"name", @"size", @"date", @"kind"};
     NSString *chd[4] = {@"Name", @"Size", @"Modified", @"Kind"};
     float cw[4] = {470, 100, 150, 80};
@@ -1116,8 +1116,8 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
         NSTableColumn *c = [[[NSTableColumn alloc] initWithIdentifier:cid[i]] autorelease];
         [[c headerCell] setStringValue:chd[i]];
         [c setWidth:cw[i]];
-        [outline addTableColumn:c];
-        if (i == 0) [outline setOutlineTableColumn:c];
+        [tree addTableColumn:c];
+        if (i == 0) [tree setOutlineTableColumn:c];
     }
     NSMenu *cm = [[[NSMenu alloc] initWithTitle:@"Image"] autorelease];
     [cm setDelegate:self];
@@ -1128,12 +1128,12 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
     [cm addItem:[NSMenuItem separatorItem]];
     [cm addItemWithTitle:@"Replace With File..." action:@selector(replaceFile:) keyEquivalent:@""];
     for (unsigned i = 0; i < [cm numberOfItems]; i++) [[cm itemAtIndex:i] setTarget:self];
-    [outline setMenu:cm];
-    [outline setDataSource:self];
-    [outline setDelegate:self];
-    [outline setDoubleAction:@selector(viewSelected:)];
-    [outline setTarget:self];
-    [sv setDocumentView:outline];
+    [tree setMenu:cm];
+    [tree setDataSource:self];
+    [tree setDelegate:self];
+    [tree setDoubleAction:@selector(viewSelected:)];
+    [tree setTarget:self];
+    [sv setDocumentView:tree];
     [cv addSubview:sv];
     status = label(NSMakeRect(12, 10, 640, 18),
                    img ? utf8(img->info) : @"Open a TiVo image, VHD, zip or .tbk/.bak backup (File > Open Image).");
@@ -1160,7 +1160,7 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
 }
 - (BOOL)application:(NSApplication *)a openFile:(NSString *)f
 {
-    if (!outline) { /* launched by double-clicking a file: the window is not built yet */
+    if (!tree) { /* launched by double-clicking a file: the window is not built yet */
         char err[256];
         img = tt_image_open([f fileSystemRepresentation], NULL, err, sizeof err);
         if (img) {
