@@ -503,14 +503,15 @@ tt_src *tt_src_zip(tt_src *u, char *name, size_t nl)
 
 /* ---------------------------------------------------------------- drive list */
 #ifdef __APPLE__
-/* "diskutil info /dev/diskN" (text, present since Mac OS X 10.3): returns 0 for an internal disk */
-static int drive_info(int n, char *name, size_t nn)
+#include <sys/mount.h>
+/* "diskutil info /dev/diskN" (text, present since Mac OS X 10.3): the media name, and whether it is an internal
+ * disk. An IDE or SATA drive in the Mac itself counts as internal, so that is only a label, not a reason to hide it. */
+static void drive_info(int n, char *name, size_t nn, int *internal)
 {
     char cmd[80], line[256];
-    int internal = 0;
     snprintf(cmd, sizeof cmd, "diskutil info /dev/disk%d 2>/dev/null", n);
     FILE *f = popen(cmd, "r");
-    if (!f) return 1;
+    if (!f) return;
     while (fgets(line, sizeof line, f)) {
         char *c = strchr(line, ':');
         if (!c) continue;
@@ -518,24 +519,60 @@ static int drive_info(int n, char *name, size_t nn)
         c++;
         while (*c == ' ') c++;
         c[strcspn(c, "\r\n")] = 0;
-        if (!strcmp(line, "Internal") && !strncmp(c, "Yes", 3)) internal = 1;
-        if ((!strcmp(line, "Device / Media Name") || !strcmp(line, "Media Name")) && !name[0]) snprintf(name, nn, "%s", c);
+        char *key = line;
+        while (*key == ' ') key++;
+        if (!strcmp(key, "Internal") && !strncmp(c, "Yes", 3)) *internal = 1;       /* Mac OS X 10.3 to 10.4 */
+        if (!strcmp(key, "Device Location") && !strncmp(c, "Internal", 8)) *internal = 1; /* later */
+        if ((!strcmp(key, "Device / Media Name") || !strcmp(key, "Media Name")) && !name[0]) snprintf(name, nn, "%s", c);
     }
     pclose(f);
-    return !internal;
+}
+/* disk numbers that hold a mounted volume (the startup disk and anything in use): not offered */
+static unsigned long long mounted_disks(void)
+{
+    unsigned long long m = 0;
+    int cnt = getfsstat(NULL, 0, MNT_NOWAIT);
+    if (cnt <= 0) return 0;
+    struct statfs *fs = malloc((size_t)cnt * sizeof *fs);
+    if (!fs) return 0;
+    cnt = getfsstat(fs, (int)((size_t)cnt * sizeof *fs), MNT_NOWAIT);
+    for (int i = 0; i < cnt; i++) {
+        int n;
+        if (sscanf(fs[i].f_mntfromname, "/dev/disk%d", &n) != 1 || n < 0 || n >= 64) continue;
+        m |= 1ULL << n;
+        /* an APFS volume lives in a container on a physical disk: that disk is in use too */
+        char cmd[96], line[256];
+        snprintf(cmd, sizeof cmd, "diskutil info /dev/disk%d 2>/dev/null", n);
+        FILE *f = popen(cmd, "r");
+        if (!f) continue;
+        while (fgets(line, sizeof line, f)) {
+            char *k = strstr(line, "APFS Physical Store:");
+            int pn;
+            if (k && (k = strstr(k, "disk")) && sscanf(k, "disk%d", &pn) == 1 && pn >= 0 && pn < 64) m |= 1ULL << pn;
+        }
+        pclose(f);
+    }
+    free(fs);
+    return m;
 }
 int tt_list_drives(tt_drive *d, int max)
 {
     int cnt = 0;
+    unsigned long long busy = mounted_disks();
     for (int i = 0; i < 32 && cnt < max; i++) {
         char p[32];
         struct stat st;
         snprintf(p, sizeof p, "/dev/rdisk%d", i);
-        if (stat(p, &st)) continue;
+        if (stat(p, &st) || (busy >> i & 1)) continue;
         tt_drive *x = &d[cnt];
         memset(x, 0, sizeof *x);
         snprintf(x->path, sizeof x->path, "%s", p);
-        if (!drive_info(i, x->name, sizeof x->name)) continue;
+        int internal = 0;
+        drive_info(i, x->name, sizeof x->name, &internal);
+        if (internal) {
+            size_t l = strlen(x->name);
+            snprintf(x->name + l, sizeof x->name - l, "%s(internal)", l ? " " : "");
+        }
         tt_fd f = tt_fd_open(p, 0);
         if (f != TT_BADFD) {
             int64_t sz = 0; uint32_t bs = 512;

@@ -237,7 +237,7 @@ int tt_http_serve(tt_image *img, int port, const char *bindaddr, volatile int *s
 int tt_fuse_main(int argc, char **argv);
 void tt_fmt_size(uint64_t n, char *out, size_t sz);
 
-/* Whole drives that can be backed up or restored onto (macOS: /dev/rdiskN, never the internal disks). */
+/* Whole drives that can be backed up or restored onto (macOS: /dev/rdiskN, internal IDE/SATA ones too, but not a disk with a mounted volume). */
 typedef struct { char path[32]; char name[96]; uint64_t size; } tt_drive;
 int tt_list_drives(tt_drive *d, int max);
 /* Discord Rich Presence + webhook (best effort, never fatal) */
