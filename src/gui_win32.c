@@ -305,7 +305,10 @@ static void do_info(HWND w)
 {
     if (!g_img) return;
     char t[8192];
-    size_t o = (size_t)snprintf(t, sizeof t, "%s\r\n%s\r\n\r\n", g_img->path, g_img->info);
+    size_t o = (size_t)snprintf(t, sizeof t, "%s\r\n%s\r\n", g_img->path, g_img->info);
+    for (const char *c = g_img->osver; *c && o < sizeof t - 400; c++) { if (*c == '\n') t[o++] = '\r'; t[o++] = *c; }
+    if (g_img->osver[0]) { t[o++] = '\r'; t[o++] = '\n'; }
+    t[o++] = '\r'; t[o++] = '\n'; t[o] = 0;
     tt_disk *d = g_img->disk ? g_img->disk : (g_img->bak ? tt_bak_disk(g_img->bak) : NULL);
     if (d) for (int i = 0; i < d->nparts && o < sizeof t - 200; i++) {
         char sz[32];

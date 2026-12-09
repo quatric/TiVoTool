@@ -143,7 +143,7 @@ void tt_mac_tivo_show(void);
 - (void)showInfo:(id)s
 {
     if (!img) return;
-    NSMutableString *t = [NSMutableString stringWithFormat:@"%s\n%s\n\n", img->path, img->info];
+    NSMutableString *t = [NSMutableString stringWithFormat:@"%s\n%s\n%s%s\n", img->path, img->info, img->osver, img->osver[0] ? "\n" : ""];
     tt_disk *d = img->disk ? img->disk : (img->bak ? tt_bak_disk(img->bak) : NULL);
     if (d)
         for (int i = 0; i < d->nparts; i++) {

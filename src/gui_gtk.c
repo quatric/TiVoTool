@@ -95,7 +95,7 @@ static void on_info(GtkWidget *w, gpointer u)
     (void)w; (void)u;
     if (!g_img) return;
     GString *s = g_string_new(NULL);
-    g_string_append_printf(s, "%s\n%s\n\n", g_img->path, g_img->info);
+    g_string_append_printf(s, "%s\n%s\n%s%s\n", g_img->path, g_img->info, g_img->osver, g_img->osver[0] ? "\n" : "");
     tt_disk *d = g_img->disk ? g_img->disk : (g_img->bak ? tt_bak_disk(g_img->bak) : NULL);
     if (d) for (int i = 0; i < d->nparts; i++) {
         char sz[32];

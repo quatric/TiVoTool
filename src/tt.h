@@ -180,9 +180,24 @@ typedef struct tt_image {
     tt_bak *bak;
     tt_fs *root;  /* merged: /MFS, /<ext partitions> */
     char info[512];
+    char osver[512];  /* TiVo software version summary (empty when it cannot be found) */
 } tt_image;
 tt_image *tt_image_open(const char *path, const char *cache, char *err, size_t el);
 void tt_image_close(tt_image *i);
+/* TiVo OS (software) version, from the MFS /SwSystem records and each root partition's /etc/build-version */
+typedef struct {
+    char version[64];   /* 11.0n.K1 */
+    char model[16];     /* 652 (TCD652), from the SwSystem entry name */
+    char full[112];     /* 11.0n.K1-01-2-652 */
+    char build[160];    /* b-11-0-mr @964432 2016.12.05-1750 release-mips */
+    char date[32];      /* 2016.12.05-1750 */
+    char source[64];    /* where it was read */
+    int platform;       /* the digit in -01-N: 1 Series 1, 2 Series 2 and later; 0 unknown */
+    int active;         /* the running software (MFS ACTIVE record, or the root partition named in the boot parameters) */
+} tt_osver;
+int tt_os_versions(tt_image *im, tt_osver *out, int max);
+/* boot parameters from block 0 ("root=/dev/hda4 brev=0x1041 ..."); returns 0 and fills out, or -1 */
+int tt_image_bootparams(tt_image *im, char *out, size_t n);
 
 /* ------------------------------------------------------------ imaging */
 typedef enum { TT_OUT_RAW, TT_OUT_VHD, TT_OUT_BAK, TT_OUT_TBK, TT_OUT_LIVE } tt_outfmt;

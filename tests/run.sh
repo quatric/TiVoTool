@@ -141,4 +141,12 @@ if [ -n "$TT_REAL_LIVE" ]; then
     cmp -s $T/rl_a.img $T/rl_b.img || fail "live backup round trip differs"
     ok "real backup: restore(original) == restore(our MFS Live backup)"
 fi
+# TiVo OS version: a disk without SwSystem records and root partitions says so; TT_REAL_OSVER="path/to/a.tbk expected-version" checks a real one
+$TT osver $T/plain.img 2>&1 | grep -q "no TiVo software version found" || fail "osver on a disk without a TiVo OS"
+ok "osver reports a disk without a TiVo OS"
+if [ -n "$TT_REAL_OSVER" ]; then
+    f="${TT_REAL_OSVER% *}"; v="${TT_REAL_OSVER##* }"
+    $TT osver "$f" 2>&1 | grep -q "^$v  \[active\]  MFS /SwSystem" || fail "osver of real image did not give $v"
+    ok "osver of a real image gives $v"
+fi
 echo "all tests passed"

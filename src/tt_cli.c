@@ -49,6 +49,10 @@ static void usage(void)
         "  restore <in> <disk> [--yes] [--swab|--no-swab]\n"
         "                                    write an image or .tbk/.bak onto a drive or file\n"
         "  mfsexpand <image> [--apply]       show (or add) unused space as an extra MFS pair\n"
+        "  mfsadd <disk> <app#> <media#> [--apply]   add two existing MFS partitions to the volume set\n"
+        "  verify <image> [--zones]          check volume header and zone map checksums (and zone map rebuild)\n"
+        "  titles <image>                    list recording titles stored in the MFS database\n"
+        "  osver <image>                     TiVo software version (MFS SwSystem records, /etc/build-version, boot parameters)\n"
         "  serve <image> [--port N] [--bind ADDR]   share the contents over HTTP\n"
         "  mount <image> <dir>               FUSE mount (builds with FUSE only)\n"
         "  decrypt <in.TiVo> <out> --mak KEY decrypt a downloaded .TiVo file to .ty\n"
@@ -92,7 +96,7 @@ static int cmd_info(int argc, char **argv)
     if (argc < 1) { usage(); return 2; }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
-    printf("%s\n%s\n\n", im->path, im->info);
+    printf("%s\n%s\n%s%s\n", im->path, im->info, im->osver, im->osver[0] ? "\n" : "");
     tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
     if (d) {
         printf(" #  %-28s %-20s %12s %12s  kind\n", "name", "type", "start", "sectors");
@@ -344,6 +348,27 @@ static int title_cb(const tt_inode *in, void *ud)
     return 0;
 }
 
+static int cmd_osver(int argc, char **argv)
+{
+    if (argc < 1) { usage(); return 2; }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    tt_osver v[16];
+    int n = tt_os_versions(im, v, 16);
+    char bp[256];
+    if (!tt_image_bootparams(im, bp, sizeof bp)) printf("boot parameters: %s\n", bp);
+    if (!n) printf("no TiVo software version found (no /MFS/SwSystem and no readable root partition)\n");
+    for (int i = 0; i < n; i++) {
+        printf("%s%s  %s", v[i].version, v[i].active ? "  [active]" : "", v[i].source);
+        if (v[i].model[0]) printf("  model TCD%s", v[i].model);
+        if (v[i].platform) printf("  platform %d (%s)", v[i].platform, v[i].platform == 1 ? "Series 1" : "Series 2 or later");
+        if (v[i].full[0]) printf("  %s", v[i].full);
+        if (v[i].build[0]) printf("\n    build: %s", v[i].build);
+        printf("\n");
+    }
+    tt_image_close(im);
+    return n ? 0 : 1;
+}
 static int cmd_titles(int argc, char **argv)
 {
     if (argc < 1) { usage(); return 2; }
@@ -562,6 +587,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "restore") || !strcmp(c, "convert")) return cmd_restore(argc, argv);
     if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
     if (!strcmp(c, "put")) return cmd_put(argc, argv);
+    if (!strcmp(c, "osver")) return cmd_osver(argc, argv);
     if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
     if (!strcmp(c, "verify")) return cmd_verify(argc, argv);
     if (!strcmp(c, "tivo")) return cmd_tivo(argc, argv);
