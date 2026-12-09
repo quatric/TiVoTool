@@ -55,16 +55,30 @@ libs_for() {
 }
 $T-gcc -isysroot "$SDK" -mmacosx-version-min=10.3 -O2 -c scripts/legacy-ppc-runtime.c -o "$B/ppc-runtime.o"
 
+# the system zlib of 10.3 and 10.4 lacks inflatePrime, so build zlib in (statically)
+ZV=1.3.1
+if [ ! -d "$B/zlib-$ZV" ]; then
+  curl -fsSL -o "$B/zlib.tar.gz" https://github.com/madler/zlib/releases/download/v$ZV/zlib-$ZV.tar.gz
+  echo "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23  $B/zlib.tar.gz" | sha256sum -c -
+  tar -C "$B" -xzf "$B/zlib.tar.gz"
+fi
+ZSRC="adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil"
+
 CORE="tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet"
 FRAMEWORKS="-framework CoreFoundation -framework Security -framework CoreServices"
 
 for arch in ppc i386; do
   CC=$(cc_for $arch)
   O=$B/$arch
-  mkdir -p "$O"
+  mkdir -p "$O/zlib"
+  echo "== $arch: zlib"
+  for f in $ZSRC; do $CC -O2 -w -c "$B/zlib-$ZV/$f.c" -o "$O/zlib/$f.o"; done
+  rm -f "$O/libz.a"
+  $T-ar rcs "$O/libz.a" "$O"/zlib/*.o
+  $T-ranlib "$O/libz.a"
   echo "== $arch: core"
   CFLAGS="-O2 -std=gnu11 -Wall -Wno-unknown-pragmas -include $TOP/scripts/legacy-compat.h -DLEGACY_MAC=1 \
--DTT_VERSION=\"$VERSION\" -DAPP_VERSION=\"$VERSION\" -Isrc"
+-DTT_VERSION=\"$VERSION\" -DAPP_VERSION=\"$VERSION\" -Isrc -I$B/zlib-$ZV"
   objs=
   for f in $CORE; do
     $CC $CFLAGS -c src/$f.c -o "$O/$f.o"
@@ -72,12 +86,12 @@ for arch in ppc i386; do
   done
   echo "== $arch: command line tool"
   $CC $CFLAGS -c src/tt_cli.c -o "$O/tt_cli.o"
-  $CC $objs "$O/tt_cli.o" -lz $(libs_for $arch) -o "$O/tivotool"
+  $CC $objs "$O/tt_cli.o" "$O/libz.a" $(libs_for $arch) -o "$O/tivotool"
   echo "== $arch: app"
   $CC $CFLAGS -c src/updater.c -o "$O/updater.o"
   $CC $CFLAGS -c src/updater_mac.m -o "$O/updater_mac.o"
   $CC $CFLAGS -c src/gui_mac_legacy.m -o "$O/gui_mac_legacy.o"
-  $CC $objs "$O/gui_mac_legacy.o" "$O/updater.o" "$O/updater_mac.o" -lz $FRAMEWORKS -framework Cocoa \
+  $CC $objs "$O/gui_mac_legacy.o" "$O/updater.o" "$O/updater_mac.o" "$O/libz.a" $FRAMEWORKS -framework Cocoa \
       $(libs_for $arch) -o "$O/TiVoTool"
 done
 
