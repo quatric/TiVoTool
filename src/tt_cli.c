@@ -7,6 +7,7 @@
 #include <io.h>
 #endif
 #include <signal.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,7 @@ static void usage(void)
         "  tivo remote <ip> <key>... [--rpc --mak KEY [--cert pem]] [--delay ms]\n"
         "                                    press remote keys (network remote on port 31339, or MindRPC with --rpc)\n"
         "  tivo nowplaying <ip> [--mak KEY]  list the recordings on a TiVo\n"
+        "  tivo rpc <ip> <type> [json fields]   MindRPC request; tivo todo|seasonpasses <ip>; tivo delete|undelete <ip> <id>  [--mak KEY] [--cert pem]\n"
         "  tivo pull <ip> <number|text> <out> [--mak KEY] [--ts] [--decrypt out.mpg]\n"
         "                                    download a recording (TiVoToGo) and optionally decrypt it\n"
         "  tivo hmo <folder> [--port N] [--name NAME]   show a folder of MPEG files in the TiVo's My Shows (HMO)\n"
@@ -425,6 +427,40 @@ static int cmd_tivo(int argc, char **argv)
             char *a[] = {(char *)pos[2], (char *)decrypt_out, "--mak", mak};
             return tt_decrypt_main(4, a);
         }
+        return 0;
+    }
+    if (!strcmp(sub, "rpc") || !strcmp(sub, "todo") || !strcmp(sub, "seasonpasses") || !strcmp(sub, "delete") || !strcmp(sub, "undelete")) {
+        /* kmttg-style account and recording management over MindRPC (TLS 1413) */
+        if (np < 1) { usage(); return 2; }
+        if (!mak[0]) read_mak(mak, sizeof mak);
+        if (!mak[0]) { fprintf(stderr, "tivotool: the Media Access Key is needed (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n"); return 2; }
+        const char *type = NULL; char fields[1024] = "";
+        int summary = 0;
+        if (!strcmp(sub, "rpc")) {
+            if (np < 2) { fprintf(stderr, "usage: tivotool tivo rpc <ip> <requestType> ['\"field\":value,...'] [--mak KEY] [--cert file.pem]\n"); return 2; }
+            type = pos[1]; if (np > 2) snprintf(fields, sizeof fields, "%s", pos[2]);
+        } else if (!strcmp(sub, "todo")) { type = "recordingSearch"; summary = 1; snprintf(fields, sizeof fields, "\"state\":[\"scheduled\",\"inprogress\"],\"bodyId\":\"-\",\"levelOfDetail\":\"medium\",\"count\":200"); }
+        else if (!strcmp(sub, "seasonpasses")) { type = "subscriptionSearch"; summary = 1; snprintf(fields, sizeof fields, "\"bodyId\":\"-\",\"levelOfDetail\":\"medium\",\"count\":200"); }
+        else {
+            if (np < 2) { fprintf(stderr, "usage: tivotool tivo %s <ip> <recordingId> (ids come from `tivo rpc <ip> recordingSearch ...`)\n", sub); return 2; }
+            for (const char *q = pos[1]; *q; q++) if (!isalnum((unsigned char)*q) && *q != '-' && *q != '_') { fprintf(stderr, "tivotool: bad recording id\n"); return 2; }
+            type = "recordingUpdate";
+            snprintf(fields, sizeof fields, "\"recordingId\":[\"%s\"],\"state\":\"%s\"", pos[1], !strcmp(sub, "delete") ? "deleted" : "complete");
+        }
+        char *out = malloc(2u << 20);
+        if (tt_tivo_rpc(pos[0], mak, certp[0] ? certp : NULL, type, fields, out, 2u << 20, e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); free(out); return 1; }
+        if (summary) { /* titles (and episode titles) from the JSON, one per line */
+            int cnt = 0;
+            for (const char *q = out; (q = strstr(q, "\"title\":\"")); ) {
+                q += 9; const char *en = strchr(q, '"'); if (!en) break;
+                printf("%.*s", (int)(en - q), q);
+                const char *nx = strstr(en, "\"title\":\""), *st = strstr(en, "\"subtitle\":\"");
+                if (st && (!nx || st < nx)) { st += 12; const char *se = strchr(st, '"'); if (se) printf(" - %.*s", (int)(se - st), st); }
+                putchar('\n'); cnt++; q = en;
+            }
+            if (!cnt) printf("%s\n", out);
+        } else printf("%s\n", out);
+        free(out);
         return 0;
     }
     if (!strcmp(sub, "hmo")) {

@@ -210,6 +210,7 @@ int tt_tivo_discover(tt_tivo *out, int max, int ms);
 const char *tt_tivo_key_list(void);
 int tt_tivo_remote_legacy(const char *ip, const char *const *keys, int n, int delay_ms, char *err, size_t el);
 int tt_tivo_remote_rpc(const char *ip, const char *mak, const char *cert, const char *const *keys, int n, int delay_ms, char *err, size_t el);
+int tt_tivo_rpc(const char *ip, const char *mak, const char *cert, const char *type, const char *fields, char *out, size_t on, char *err, size_t el);
 int tt_tivo_nowplaying(const char *ip, const char *mak, tt_np_item **out, int *n, char *err, size_t el);
 int tt_tivo_download(const char *ip, const char *mak, const char *url, const char *out, int ts, char *err, size_t el);
 int tt_hmo_serve(const char *dir, int port, const char *name, volatile int *stop, char *err, size_t el);

@@ -61,3 +61,5 @@ affiliated with or endorsed by TiVo. The logo is used only to identify the platf
 - **pyTivo**, **kmttg** and **cTiVo** - TiVoConnect Now Playing queries, digest auth with the Media Access Key and TiVoToGo downloads.
 
 - [hmeforpython](https://github.com/wmcbrine/hmeforpython) (wmcbrine, LGPL-2.1+): HME wire format (handshake, chunking, variable-length integers, command and event numbers) for the HME player app.
+- [Streambaby](https://sourceforge.net/projects/streambaby/) (abandoned HME streaming app): model for the on-TV folder menu and streaming flow of the HME player. No Streambaby code is used.
+- [kmttg](https://sourceforge.net/projects/kmttg/): model for the MindRPC management commands (todo, season passes, delete).

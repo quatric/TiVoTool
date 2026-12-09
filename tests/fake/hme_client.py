@@ -48,15 +48,18 @@ def pv(v):
 def event(*vals):
     d = b"".join(pv(v) for v in vals)
     s.sendall(struct.pack("!H", len(d)) + d + b"\0\0")
-d = cmd(); c, o = vint(d, 0); i, o = vint(d, o); assert (c, i) == (6, 2), (c, i)         # root view visible
-d = cmd(); c, o = vint(d, 0); i, o = vint(d, o); assert (c, i) == (26, 2048), (c, i)     # add stream
-n, o = vuint(d, o); url = d[o:o+n].decode(); assert "/files/" in url, url; first = url
-d = cmd(); c, o = vint(d, 0); i, o = vint(d, o); assert c == 8 and i == 2, (c, i)         # set resource on root view
-event(4, 2048, 1, 8, 0)                                                                    # key press: pause
-d = cmd(); c, o = vint(d, 0); i, o = vint(d, o); assert (c, i) == (42, 2048), (c, i)
-assert struct.unpack("!f", d[o:o+4])[0] == 0.0
-event(4, 2048, 1, 13, 0)                                                                   # advance: next video
-d = cmd(); c, o = vint(d, 0); i, o = vint(d, o); assert (c, i) == (46, 2048), (c, i)      # old stream removed
-d = cmd(); c, o = vint(d, 0); i, o = vint(d, o); assert (c, i) == (26, 2049), (c, i)
-n, o = vuint(d, o); assert d[o:o+n].decode() != first
+def until(want, ident=None):
+    while True:
+        d = cmd(); c, o = vint(d, 0); i, o = vint(d, o)
+        if c == want and (ident is None or i == ident): return d, o, i
+event(4, 2, 1, 3, 0)        # down: select a.mpg (folders list first)
+event(4, 2, 1, 6, 0)        # select: play it
+d, o, sid = until(26)
+n, o = vuint(d, o); first = d[o:o+n].decode(); assert first.endswith("/files/a.mpg"), first
+event(4, sid, 1, 8, 0)      # pause
+d, o, i = until(42, sid); assert struct.unpack("!f", d[o:o+4])[0] == 0.0
+event(4, sid, 1, 13, 0)     # advance: next video
+until(46, sid); d, o, sid2 = until(26); assert sid2 == sid + 1
+event(4, sid2, 1, 28, 0)    # clear: back to the menu
+until(46, sid2)
 print("hme ok")

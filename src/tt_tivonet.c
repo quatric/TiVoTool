@@ -292,11 +292,12 @@ static const char *rpc_event_name(const char *k, char *buf, size_t n)
     return NULL;
 }
 
-typedef struct { int wfd, rfd; pid_t pid; int rpc_id; char buf[8192]; size_t have; } rpcconn;
+#define RPC_BUF (2u << 20)
+typedef struct { int wfd, rfd; pid_t pid; int rpc_id; char *buf; size_t have; } rpcconn;
 
 static int rpc_send(rpcconn *c, const char *type, const char *body_fields)
 {
-    char body[1024], hdr[1024], frame[3072];
+    char body[4096], hdr[1024], frame[6144];
     snprintf(body, sizeof body, "{\"type\":\"%s\"%s%s}\n", type, body_fields && *body_fields ? "," : "", body_fields ? body_fields : "");
     c->rpc_id++;
     int hl = snprintf(hdr, sizeof hdr,
@@ -325,12 +326,12 @@ static int rpc_read(rpcconn *c, char *out, size_t on, int timeout_s)
                 }
             }
         }
-        if (c->have >= sizeof c->buf - 1) return -1;
+        if (c->have >= RPC_BUF - 1) return -1;
         fd_set fs; FD_ZERO(&fs); FD_SET(c->rfd, &fs);
         struct timeval tv = {1, 0};
         int r = select(c->rfd + 1, &fs, NULL, NULL, &tv);
         if (r > 0) {
-            ssize_t n = read(c->rfd, c->buf + c->have, sizeof c->buf - 1 - c->have);
+            ssize_t n = read(c->rfd, c->buf + c->have, RPC_BUF - 1 - c->have);
             if (n <= 0) return -1;
             c->have += (size_t)n;
         } else if (time(NULL) > end) return -1;
@@ -340,6 +341,8 @@ static int rpc_open(rpcconn *c, const char *ip, const char *cert, char *err, siz
 {
     int in[2], outp[2];
     memset(c, 0, sizeof *c);
+    c->buf = malloc(RPC_BUF);
+    if (!c->buf) return -1;
     if (pipe(in) || pipe(outp)) { seterr(err, el, "pipe failed%s", ""); return -1; }
     char host[300]; snprintf(host, sizeof host, "%s:1413", ip);
     const char *ossl = getenv("TT_OPENSSL"); if (!ossl) ossl = "openssl";
@@ -358,7 +361,7 @@ static int rpc_open(rpcconn *c, const char *ip, const char *cert, char *err, siz
     signal(SIGPIPE, SIG_IGN);
     return 0;
 }
-static void rpc_close(rpcconn *c) { close(c->wfd); close(c->rfd); kill(c->pid, SIGTERM); waitpid(c->pid, NULL, 0); }
+static void rpc_close(rpcconn *c) { close(c->wfd); close(c->rfd); kill(c->pid, SIGTERM); waitpid(c->pid, NULL, 0); free(c->buf); c->buf = NULL; }
 #endif
 
 int tt_tivo_remote_rpc(const char *ip, const char *mak, const char *cert, const char *const *keys, int n, int delay_ms, char *err, size_t el)
@@ -408,6 +411,31 @@ int tt_tivo_remote_rpc(const char *ip, const char *mak, const char *cert, const 
     }
     rpc_close(&c);
     return 0;
+#endif
+}
+
+/* one authenticated MindRPC request; the JSON body of the answer goes to out. Request types as used by kmttg (recordingSearch,
+ * recordingUpdate, subscriptionSearch, ...). */
+int tt_tivo_rpc(const char *ip, const char *mak, const char *cert, const char *type, const char *fields, char *out, size_t on, char *err, size_t el)
+{
+#ifdef _WIN32
+    (void)ip; (void)mak; (void)cert; (void)type; (void)fields; (void)out; (void)on;
+    seterr(err, el, "MindRPC needs openssl and is only available on macOS and Linux builds%s", "");
+    return -1;
+#else
+    if (!valid_host(ip) || strchr(mak, '"') || strchr(mak, '\\')) { seterr(err, el, "bad address or key%s", ""); return -1; }
+    for (const char *t = type; *t; t++) if (!isalnum((unsigned char)*t)) { seterr(err, el, "bad request type%s", ""); return -1; }
+    rpcconn c;
+    if (rpc_open(&c, ip, cert, err, el)) return -1;
+    char f[512], *rep = malloc(RPC_BUF);
+    snprintf(f, sizeof f, "\"credential\":{\"type\":\"makCredential\",\"key\":\"%s\"}", mak);
+    if (rpc_send(&c, "bodyAuthenticate", f) || rpc_read(&c, rep, 4096, 8)) { rpc_close(&c); free(rep); seterr(err, el, "no MindRPC answer from %s (is openssl installed? newer TiVos want --cert file.pem)", ip); return -1; }
+    if (!strstr(rep, "\"success\"")) { rpc_close(&c); free(rep); seterr(err, el, "the TiVo refused the Media Access Key%s", ""); return -1; }
+    int rc = 0;
+    if (rpc_send(&c, type, fields) || rpc_read(&c, rep, RPC_BUF, 30)) { seterr(err, el, "MindRPC request '%s' got no answer", type); rc = -1; }
+    else snprintf(out, on, "%s", rep);
+    rpc_close(&c); free(rep);
+    return rc;
 #endif
 }
 
@@ -834,22 +862,10 @@ static int64_t he_vint(const uint8_t *b, size_t n, size_t *o)
     v += (int64_t)(ch & 0x3f) << sh;
     return (ch & 0x40) ? -v : v;
 }
-static int is_vid_ext(const char *n) { int k = media_kind(n); return k == 1; }
-static int collect_videos(const char *dir, const char *rel, int depth, char (*out)[512], int max, int n)
-{
-    hent *e; int cnt; char full[2200];
-    snprintf(full, sizeof full, "%s%s%s", dir, rel[0] ? "/" : "", rel);
-    if (list_dir(full, 1, &e, &cnt)) return n;
-    for (int i = 0; i < cnt && n < max; i++) {
-        char sub[512]; snprintf(sub, sizeof sub, "%s%s%s", rel, rel[0] ? "/" : "", e[i].name);
-        if (e[i].dir) { if (depth < 3) n = collect_videos(dir, sub, depth + 1, out, max, n); }
-        else if (is_vid_ext(e[i].name)) snprintf(out[n++], 512, "%s", sub);
-    }
-    free(e);
-    return n;
-}
 #define HME_STREAM_BASE 2048
-static void hme_play(hmo *h, sock_t c, const char *hostport, const char *rel, int id)
+#define HME_ROWS 10
+enum { C_BG = 3000, C_FG, C_HI, F_MAIN, V_TITLE = 3100, V_ROW0 = 3110 };
+static void hme_stream(sock_t c, const char *hostport, const char *rel, int id)
 {
     char enc[1400], url[1600]; hbuf x;
     urlenc(rel, enc, sizeof enc);
@@ -857,12 +873,49 @@ static void hme_play(hmo *h, sock_t c, const char *hostport, const char *rel, in
     hb_cmd(&x, 26, id); hb_str(&x, url); hb_str(&x, "video/mpeg"); x.b[x.n++] = 1; x.b[x.n++] = 0x80; /* ADD_STREAM: url, mime, play, empty params dict */
     hb_send(c, &x);
     hb_cmd(&x, 8, 2); hb_vint(&x, id); hb_vint(&x, 0); hb_send(c, &x);     /* root view shows the stream */
-    (void)h;
+}
+static void hme_color(sock_t c, int id, uint32_t argb)
+{
+    hbuf x; hb_cmd(&x, 20, id);
+    x.b[x.n++] = (uint8_t)(argb >> 24); x.b[x.n++] = (uint8_t)(argb >> 16); x.b[x.n++] = (uint8_t)(argb >> 8); x.b[x.n++] = (uint8_t)argb;
+    hb_send(c, &x);
+}
+static void hme_text(sock_t c, int view, int *tid, const char *txt, int color)
+{
+    hbuf x; int id = (*tid)++;
+    hb_cmd(&x, 23, id); hb_vint(&x, F_MAIN); hb_vint(&x, color); hb_str(&x, txt); hb_send(c, &x);   /* ADD_TEXT: font, color, text */
+    hb_cmd(&x, 8, view); hb_vint(&x, id); hb_vint(&x, 1); hb_send(c, &x);                          /* left-aligned */
+}
+typedef struct { char name[256]; int dir; } hitem;
+static int hme_load(hmo *h, const char *rel, hitem *out, int max)
+{
+    char full[2200]; hent *e; int cnt, n = 0;
+    snprintf(full, sizeof full, "%s%s%s", h->root, rel[0] ? "/" : "", rel);
+    if (list_dir(full, 1, &e, &cnt)) return 0;
+    for (int i = 0; i < cnt && n < max; i++) { snprintf(out[n].name, sizeof out[n].name, "%s", e[i].name); out[n].dir = e[i].dir; n++; }
+    free(e);
+    return n;
+}
+static void hme_menu(sock_t c, const char *rel, const hitem *it, int n, int sel, int *tid, const char *name)
+{
+    char t[300]; int top = sel - sel % HME_ROWS;
+    snprintf(t, sizeof t, "%s%s%s", name, rel[0] ? " / " : "", rel);
+    hme_text(c, V_TITLE, tid, t, C_HI);
+    for (int r = 0; r < HME_ROWS; r++) {
+        int i = top + r;
+        if (i < n) {
+            snprintf(t, sizeof t, "%s%s", it[i].dir ? "[ " : "", it[i].name);
+            if (it[i].dir) strncat(t, " ]", sizeof t - strlen(t) - 1);
+            else { char *d = strrchr(t, '.'); if (d) *d = 0; }
+            hme_text(c, V_ROW0 + r, tid, t, i == sel ? C_HI : C_FG);
+        } else hme_text(c, V_ROW0 + r, tid, " ", C_FG);
+    }
 }
 static void hme_session(hmo *h, sock_t c, const char *hostport)
 {
-    static char list[256][512];
-    int n = collect_videos(h->root, "", 0, list, 256, 0);
+    static hitem items[1024];
+    char rel[1024] = "";
+    int n = hme_load(h, rel, items, 1024), sel = 0, tid = 4000;
     struct timeval tv = {3600, 0};
     setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
     h_send(c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-hme\r\nConnection: close\r\n\r\n", 71);
@@ -870,49 +923,84 @@ static void hme_session(hmo *h, sock_t c, const char *hostport)
     uint8_t ans[8];
     if (hme_recv(c, ans, 8) || memcmp(ans, "SBTV", 4)) return;
     hbuf x;
+    hme_color(c, C_BG, 0xFF101018u); hme_color(c, C_FG, 0xFFFFFFFFu); hme_color(c, C_HI, 0xFFFFC800u);
+    hb_cmd(&x, 22, F_MAIN); hb_vint(&x, 10); hb_vint(&x, 0); hb_float(&x, 26.0f); hb_vint(&x, 0); hb_send(c, &x); /* ADD_FONT: default TTF, plain, 26 */
+    hb_cmd(&x, 8, 2); hb_vint(&x, C_BG); hb_vint(&x, 0); hb_send(c, &x);                                          /* root view: dark background */
+    hb_cmd(&x, 1, V_TITLE); hb_vint(&x, 2); hb_vint(&x, 40); hb_vint(&x, 20); hb_vint(&x, 560); hb_vint(&x, 36); x.b[x.n++] = 1; hb_send(c, &x);
+    for (int r = 0; r < HME_ROWS; r++) { hb_cmd(&x, 1, V_ROW0 + r); hb_vint(&x, 2); hb_vint(&x, 40); hb_vint(&x, 70 + r * 38); hb_vint(&x, 560); hb_vint(&x, 34); x.b[x.n++] = 1; hb_send(c, &x); }
     hb_cmd(&x, 6, 2); x.b[x.n++] = 1; hb_vint(&x, 0); hb_send(c, &x);   /* root view visible */
-    int cur = 0, id = HME_STREAM_BASE, playing = 1;
-    if (n) hme_play(h, c, hostport, list[cur], id);
+    hme_menu(c, rel, items, n, sel, &tid, h->name);
+    int playing = 0, id = HME_STREAM_BASE, cur = -1;   /* cur: index in items of the playing video */
     uint8_t ev[4096];
     while (!*h->stop) {
         int l = hme_event(c, ev, sizeof ev);
         if (l < 0) break;
         size_t o = 0;
         int64_t evn = he_vint(ev, (size_t)l, &o); int64_t res = he_vint(ev, (size_t)l, &o);
-        int step = 0, quit = 0;
+        int next = 0, back = 0, redraw = 0, quit = 0;     /* next: +1/-1 video; back: leave playback */
         if (evn == 4) {                                   /* key */
             int64_t act = he_vint(ev, (size_t)l, &o), key = he_vint(ev, (size_t)l, &o);
-            if (act == 1) switch (key) {
-            case 7: hb_cmd(&x, 42, id); hb_float(&x, 1.0f); hb_send(c, &x); playing = 1; break;          /* play */
-            case 8: hb_cmd(&x, 42, id); hb_float(&x, 0.0f); hb_send(c, &x); playing = 0; break;          /* pause */
-            case 6: hb_cmd(&x, 42, id); hb_float(&x, playing ? 0.0f : 1.0f); hb_send(c, &x); playing = !playing; break; /* select toggles */
-            case 11: hb_cmd(&x, 42, id); hb_float(&x, 3.0f); hb_send(c, &x); break;                       /* fast forward */
-            case 10: hb_cmd(&x, 42, id); hb_float(&x, -3.0f); hb_send(c, &x); break;                      /* rewind */
-            case 13: step = 1; break;                                                                    /* advance: next video */
-            case 12: step = -1; break;                                                                   /* replay: previous video */
-            case 28: case 4: quit = 1; break;                                                           /* clear / left: leave */
-            default: break;
+            if (act == 1 || act == 2) {
+                if (cur < 0) {                            /* browsing */
+                    if (key == 2 && n) { sel = (sel + n - 1) % n; redraw = 1; }
+                    else if (key == 3 && n) { sel = (sel + 1) % n; redraw = 1; }
+                    else if (act == 1 && (key == 6 || key == 5 || key == 7) && n) {
+                        if (items[sel].dir) {
+                            size_t rl = strlen(rel);
+                            snprintf(rel + rl, sizeof rel - rl, "%s%s", rl ? "/" : "", items[sel].name);
+                            n = hme_load(h, rel, items, 1024); sel = 0; redraw = 1;
+                        } else {
+                            cur = sel; id++; playing = 1;
+                            hb_cmd(&x, 6, 2); x.b[x.n++] = 1; hb_vint(&x, 0); hb_send(c, &x);
+                            for (int r = 0; r <= HME_ROWS; r++) { hb_cmd(&x, 6, r ? V_ROW0 + r - 1 : V_TITLE); x.b[x.n++] = 0; hb_vint(&x, 0); hb_send(c, &x); }
+                            char full[1100]; snprintf(full, sizeof full, "%s%s%s", rel, rel[0] ? "/" : "", items[cur].name);
+                            hme_stream(c, hostport, full, id);
+                        }
+                    } else if (act == 1 && (key == 4 || key == 28)) {
+                        char *sl = strrchr(rel, '/');
+                        if (rel[0]) { if (sl) *sl = 0; else rel[0] = 0; n = hme_load(h, rel, items, 1024); sel = 0; redraw = 1; }
+                        else quit = 1;
+                    }
+                } else if (act == 1) switch (key) {       /* playing */
+                    case 7: hb_cmd(&x, 42, id); hb_float(&x, 1.0f); hb_send(c, &x); playing = 1; break;
+                    case 8: hb_cmd(&x, 42, id); hb_float(&x, 0.0f); hb_send(c, &x); playing = 0; break;
+                    case 6: hb_cmd(&x, 42, id); hb_float(&x, playing ? 0.0f : 1.0f); hb_send(c, &x); playing = !playing; break;
+                    case 11: hb_cmd(&x, 42, id); hb_float(&x, 3.0f); hb_send(c, &x); break;
+                    case 10: hb_cmd(&x, 42, id); hb_float(&x, -3.0f); hb_send(c, &x); break;
+                    case 13: next = 1; break;
+                    case 12: next = -1; break;
+                    case 28: case 4: back = 1; break;
+                    default: break;
+                }
             }
-        } else if (evn == 5) {                             /* idle: acknowledge */
-            hb_cmd(&x, 60, 1); x.b[x.n++] = 0; hb_send(c, &x);
-        } else if (evn == 8) {                             /* resolution info: keep the current one */
+        } else if (evn == 5) { hb_cmd(&x, 60, 1); x.b[x.n++] = 0; hb_send(c, &x); }
+        else if (evn == 8) {                               /* resolution info: keep the current one */
             int64_t fc = he_vint(ev, (size_t)l, &o), r[4];
             for (int i = 0; i < 4; i++) r[i] = he_vint(ev, (size_t)l, &o);
             (void)fc;
             hb_cmd(&x, 62, 1); for (int i = 0; i < 4; i++) hb_vint(&x, r[i]); hb_send(c, &x);
-        } else if (evn == 3 && res == id) {                /* stream status: move on when it finishes */
+        } else if (evn == 3 && res == id && cur >= 0) {    /* stream status: move on when it finishes */
             int64_t st = he_vint(ev, (size_t)l, &o);
-            if (st == 9 || st == 11) step = 1;
+            if (st == 9 || st == 11) next = 1;
         }
         if (quit) { hb_cmd(&x, 40, 1); x.b[x.n++] = 0; hb_send(c, &x); break; }
-        if (step && n) {
-            hb_cmd(&x, 46, id); hb_send(c, &x);             /* drop the old stream */
-            cur = (cur + step + n) % n; id++;
-            hme_play(h, c, hostport, list[cur], id); playing = 1;
+        if (next && cur >= 0) {                            /* next or previous video in this folder */
+            int k = cur, tries = 0;
+            do { k = (k + next + n) % n; tries++; } while (items[k].dir && tries <= n);
+            hb_cmd(&x, 46, id); hb_send(c, &x);
+            cur = k; sel = k; id++; playing = 1;
+            char full[1100]; snprintf(full, sizeof full, "%s%s%s", rel, rel[0] ? "/" : "", items[cur].name);
+            hme_stream(c, hostport, full, id);
         }
+        if (back) {                                        /* stop playback, show the menu again */
+            hb_cmd(&x, 46, id); hb_send(c, &x);
+            hb_cmd(&x, 8, 2); hb_vint(&x, C_BG); hb_vint(&x, 0); hb_send(c, &x);
+            for (int r = 0; r <= HME_ROWS; r++) { hb_cmd(&x, 6, r ? V_ROW0 + r - 1 : V_TITLE); x.b[x.n++] = 1; hb_vint(&x, 0); hb_send(c, &x); }
+            cur = -1; redraw = 1;
+        }
+        if (redraw) hme_menu(c, rel, items, n, sel, &tid, h->name);
     }
 }
-
 
 /* announce and answer for _tivo-hme._tcp so the app shows up in the TiVo's list of HME applications */
 static void put_rr(uint8_t *p, size_t *o, const char *name, int type, const uint8_t *rd, size_t rl)
