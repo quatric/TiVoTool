@@ -242,8 +242,8 @@ static int dir_read(tt_mfs *m, uint32_t fsid, mdent **out, int *count, int depth
         mdent *all = NULL; int na = 0;
         for (int i = 0; i < n; i++) {
             if (e[i].type != 4) continue;
-            mdent *sub; int ns;
-            if (dir_read(m, e[i].fsid, &sub, &ns, depth + 1) || !ns) continue;
+            mdent *sub = NULL; int ns = 0;
+            if (dir_read(m, e[i].fsid, &sub, &ns, depth + 1) || !ns) { free(sub); continue; }
             all = realloc(all, (na + ns) * sizeof *all);
             memcpy(all + na, sub, ns * sizeof *sub);
             na += ns; free(sub);
@@ -950,6 +950,7 @@ int tt_zone_build(uint8_t *buf, int zsectors, int is64, int le, uint64_t sector,
                   uint32_t minalloc, uint32_t type, uint32_t logstamp, uint32_t fsmem_base, const uint8_t *used,
                   uint64_t nsec, uint64_t nbak, uint32_t nlen, uint64_t nsize, uint32_t nmin)
 {
+    if (!minalloc || !size) return -1;
     {   /* the map must hold the header, the pointer table and every level of the pyramid */
         uint64_t blocks = size / minalloc;
         int order = 0;
@@ -986,8 +987,8 @@ int tt_mfs_zone_rebuild_test(tt_mfs *m, char *msg, size_t n)
     int idx = 0, bad = 0;
     while (sec && len && len < 4096 && idx < 256) {
         size_t zb = (size_t)len * 512;
-        uint8_t *z = malloc(zb), *r = malloc(zb);
-        if (vol_read(m, sec, z, (size_t)len)) { free(z); free(r); break; }
+        uint8_t *z = malloc(zb), *r = calloc(1, zb);
+        if (!z || !r || vol_read(m, sec, z, (size_t)len)) { free(z); free(r); break; }
         uint64_t bak, first, size, nsec, nbak, nsize;
         uint32_t minalloc, type, stamp, nlen, nmin;
         if (is64) {
@@ -998,7 +999,8 @@ int tt_mfs_zone_rebuild_test(tt_mfs *m, char *msg, size_t n)
             type = g32(z + 32, 0); stamp = g32(z + 36, 0); first = g32(z + 44, 0); size = g32(z + 52, 0); minalloc = g32(z + 56, 0);
         }
         uint64_t blocks = minalloc ? size / minalloc : 0;
-        uint8_t *used = malloc(blocks ? (size_t)blocks : 1);
+        uint8_t *used = calloc(blocks ? (size_t)blocks : 1, 1);
+        if (!used) { free(z); free(r); break; }
         zone_get_used(z, is64, le, blocks, used);
         uint32_t order, ro;
         uint8_t *lv = zone_levels(z, is64, le, &order);

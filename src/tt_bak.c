@@ -308,8 +308,14 @@ static int open_live(tt_bak *b, tt_src *f, const uint8_t *h, char *err, size_t e
     }
     int total = 1 + (int)n1 + (int)n2;
     int maxnum = 1;
-    for (uint32_t i = 0; i < n1; i++) if (r1[i].idx > maxnum) maxnum = r1[i].idx;
-    for (uint32_t i = 0; i < n2; i++) if (r2[i].idx > maxnum) maxnum = r2[i].idx;
+    for (uint32_t i = 0; i < n1; i++) {
+        if (r1[i].idx < 1 || r1[i].idx >= 64) { snprintf(err, el, "implausible MFS Live partition %d", r1[i].idx); return -1; }
+        if (r1[i].idx > maxnum) maxnum = r1[i].idx;
+    }
+    for (uint32_t i = 0; i < n2; i++) {
+        if (r2[i].idx < 1 || r2[i].idx >= 64) { snprintf(err, el, "implausible MFS Live partition %d", r2[i].idx); return -1; }
+        if (r2[i].idx > maxnum) maxnum = r2[i].idx;
+    }
     int slots = maxnum; /* the map has one slot per partition number, gaps are empty entries */
     tt_part *tp = calloc((size_t)slots + 1, sizeof *tp);
     vdisk *v = calloc(1, sizeof *v);
@@ -340,7 +346,7 @@ static int open_live(tt_bak *b, tt_src *f, const uint8_t *h, char *err, size_t e
     for (uint32_t i = 0; i < n1; i++) {
         if (!r1[i].comp) continue;
         tt_src *s = r1[i].comp == r1[i].sectors * 512 ? tt_src_slice(f, pos, r1[i].comp, 0) : tt_src_inflate(tt_src_slice(f, 0, (uint64_t)f->size, 0), pos, pos + r1[i].comp, 0, (int64_t)(r1[i].sectors * 512));
-        if (!s) { snprintf(err, el, "cannot read partition %d", r1[i].idx); return -1; }
+        if (!s) { snprintf(err, el, "cannot read partition %d", r1[i].idx); free(tp); free(v->e); free(v); return -1; }
         keep_src(b, s);
         vd_add(v, starts[r1[i].idx] * 512, r1[i].sectors * 512, s, 0, NULL);
         pos += r1[i].comp;
@@ -354,7 +360,7 @@ static int open_live(tt_bak *b, tt_src *f, const uint8_t *h, char *err, size_t e
         nm++;
         if (!r2[i].comp) continue;
         tt_src *s = r2[i].comp == r2[i].sectors * 512 ? tt_src_slice(f, pos, r2[i].comp, 0) : tt_src_inflate(tt_src_slice(f, 0, (uint64_t)f->size, 0), pos, pos + r2[i].comp, 0, (int64_t)(r2[i].sectors * 512));
-        if (!s) { snprintf(err, el, "cannot read MFS partition %d", r2[i].idx); return -1; }
+        if (!s) { snprintf(err, el, "cannot read MFS partition %d", r2[i].idx); free(tp); free(v->e); free(v); return -1; }
         keep_src(b, s);
         vd_add(v, starts[r2[i].idx] * 512, r2[i].sectors * 512, s, 0, NULL);
         pos += r2[i].comp;

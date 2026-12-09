@@ -346,11 +346,12 @@ static int rpc_open(rpcconn *c, const char *ip, const char *cert, char *err, siz
     memset(c, 0, sizeof *c);
     c->buf = malloc(RPC_BUF);
     if (!c->buf) return -1;
-    if (pipe(in) || pipe(outp)) { seterr(err, el, "pipe failed%s", ""); return -1; }
+    if (pipe(in)) { free(c->buf); c->buf = NULL; seterr(err, el, "pipe failed%s", ""); return -1; }
+    if (pipe(outp)) { close(in[0]); close(in[1]); free(c->buf); c->buf = NULL; seterr(err, el, "pipe failed%s", ""); return -1; }
     char host[300]; snprintf(host, sizeof host, "%s:1413", ip);
     const char *ossl = getenv("TT_OPENSSL"); if (!ossl) ossl = "openssl";
     c->pid = fork();
-    if (c->pid < 0) return -1;
+    if (c->pid < 0) { close(in[0]); close(in[1]); close(outp[0]); close(outp[1]); free(c->buf); c->buf = NULL; return -1; }
     if (!c->pid) {
         dup2(in[0], 0); dup2(outp[1], 1);
         int dn = open("/dev/null", O_WRONLY); if (dn >= 0) dup2(dn, 2);
@@ -431,6 +432,7 @@ int tt_tivo_rpc(const char *ip, const char *mak, const char *cert, const char *t
     rpcconn c;
     if (rpc_open(&c, ip, cert, err, el)) return -1;
     char f[512], *rep = malloc(RPC_BUF);
+    if (!rep) { rpc_close(&c); seterr(err, el, "out of memory%s", ""); return -1; }
     snprintf(f, sizeof f, "\"credential\":{\"type\":\"makCredential\",\"key\":\"%s\"}", mak);
     if (rpc_send(&c, "bodyAuthenticate", f) || rpc_read(&c, rep, 4096, 8)) { rpc_close(&c); free(rep); seterr(err, el, "no MindRPC answer from %s (is openssl installed? newer TiVos want --cert file.pem)", ip); return -1; }
     if (!strstr(rep, "\"success\"")) { rpc_close(&c); free(rep); seterr(err, el, "the TiVo refused the Media Access Key%s", ""); return -1; }
@@ -834,6 +836,7 @@ static void hmo_file(hmo *h, sock_t c, const char *rel, const char *range)
     if (!f || mi < 0) { if (f) fclose(f); h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64); return; }
     fseek(f, 0, SEEK_END);
     long long size = ftell(f), from = 0, to = size - 1;
+    if (size < 0) { fclose(f); h_send(c, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 75); return; }
     if (range && !strncmp(range, "bytes=", 6)) {
         from = atoll(range + 6);
         const char *d = strchr(range, '-');
@@ -847,6 +850,7 @@ static void hmo_file(hmo *h, sock_t c, const char *rel, const char *range)
     h_send(c, hd, (size_t)hl);
     fseek(f, (long)from, SEEK_SET);
     char *buf = malloc(1 << 20);
+    if (!buf) { fclose(f); return; }
     long long left = to - from + 1;
     while (left > 0 && !*h->stop) {
         size_t r = fread(buf, 1, left < (1 << 20) ? (size_t)left : (1 << 20), f);
@@ -929,13 +933,15 @@ static int srt_load(const char *videopath, cue **out)
 {
     char path[2300]; snprintf(path, sizeof path, "%s", videopath);
     char *d = strrchr(path, '.'); if (!d) return 0;
-    strcpy(d, ".srt");
+    snprintf(d, sizeof path - (size_t)(d - path), ".srt");
     FILE *f = fopen(path, "rb");
-    if (!f) { strcpy(d, ".SRT"); f = fopen(path, "rb"); }
+    if (!f) { snprintf(d, sizeof path - (size_t)(d - path), ".SRT"); f = fopen(path, "rb"); }
     if (!f) return 0;
     fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
     if (sz <= 0 || sz > (8 << 20)) { fclose(f); return 0; }
-    char *buf = malloc((size_t)sz + 1); size_t rd = fread(buf, 1, (size_t)sz, f); fclose(f); buf[rd] = 0;
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return 0; }
+    size_t rd = fread(buf, 1, (size_t)sz, f); fclose(f); buf[rd] = 0;
     cue *c = NULL; int n = 0, cap = 0;
     char *line = buf;
     while (line && *line) {
@@ -1096,6 +1102,7 @@ static void hp_sub(sock_t c, hplay *p, int *tid)
 static void hp_begin(hmo *h, sock_t c, hplay *p, const char *hostport, const char *rel, int id, int *tid)
 {
     hbuf x; char full[2300];
+    free(p->cues);
     memset(p, 0, sizeof *p);                         /* keeps nothing from the last video */
     p->on = 1; p->id = id; p->speed = 1.0f; p->shown = -2; p->subs = 1;
     snprintf(p->rel, sizeof p->rel, "%s", rel);
@@ -1306,7 +1313,7 @@ static THREAD_RET conn_thread(void *a)
     }
     req[n] = 0;
     char path[2000] = "";
-    if (sscanf(req, "GET %1999s", path) != 1 && sscanf(req, "HEAD %1999s", path) != 1) { h_send(c, "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 77); goto done; }
+    if (sscanf(req, "GET %1999s", path) != 1 && sscanf(req, "HEAD %1999s", path) != 1) { h_send(c, "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 73); goto done; }
     char hostport[128] = "";
     const char *hp = strcasestr(req, "\r\nHost:");
     if (hp) { hp += 7; while (*hp == ' ') hp++; snprintf(hostport, sizeof hostport, "%.*s", (int)strcspn(hp, "\r\n"), hp); }

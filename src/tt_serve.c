@@ -63,7 +63,7 @@ static void urlenc(const char *s, char *o, size_t n)
     for (; *s && k + 4 < n; s++) {
         unsigned char c = (unsigned char)*s;
         if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || strchr("-_.~/", c)) o[k++] = (char)c;
-        else k += (size_t)sprintf(o + k, "%%%02X", c);
+        else k += (size_t)snprintf(o + k, n - k, "%%%02X", c);
     }
     o[k] = 0;
 }

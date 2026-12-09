@@ -345,10 +345,11 @@ static int write_live(tt_disk *d, tt_src *out, int swab, const tt_copy_opts *o, 
     for (int i = 0; i < n1; i++) want += boot[i]->sectors * 512;
     for (int i = 0; i < napp; i++) want += app[i]->sectors * 512;
     uint8_t *tab = calloc((size_t)(n1 + n2), 40);
+    if (!tab) { err_(err, el, "out of memory", NULL); return -1; }
     uint8_t hdr[0xc4 + 512] = {0};
     int rc = 0;
     for (int i = 0; i < n1 && !rc; i++) {
-        uint64_t c;
+        uint64_t c = 0;
         rc = live_deflate(d, boot[i], out, &pos, swab, level, o, &done, want, &c);
         put32(tab + 40 * i, (uint32_t)boot[i]->num); put32(tab + 40 * i + 12, 1); put64(tab + 40 * i + 24, boot[i]->sectors); put64(tab + 40 * i + 32, c);
     }
@@ -360,7 +361,7 @@ static int write_live(tt_disk *d, tt_src *out, int swab, const tt_copy_opts *o, 
         for (int j = 0; j < napp; j++) if (app[j] == p) ismed = 0;
         put32(r, (uint32_t)p->num); put32(r + 12, 1); put64(r + 24, p->sectors);
         if (ismed) { put64(r + 16, 0x40); continue; }
-        uint64_t c;
+        uint64_t c = 0;
         rc = live_deflate(d, p, out, &pos, swab, level, o, &done, want, &c);
         put64(r + 32, c);
     }

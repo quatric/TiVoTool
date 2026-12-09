@@ -16,7 +16,7 @@
 
 /* ------------------------------------------------------------ SHA-1 / MD5 */
 typedef struct { uint32_t h[5]; uint64_t n; uint8_t b[64]; unsigned used; } sha1_t;
-#define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
+#define ROL(x, n) (((x) << ((n) & 31)) | ((x) >> ((-(unsigned)(n)) & 31)))
 static void sha1_blk(sha1_t *c, const uint8_t *p)
 {
     uint32_t w[80], a = c->h[0], b = c->h[1], cc = c->h[2], d = c->h[3], e = c->h[4], t;
@@ -715,7 +715,7 @@ int tt_decrypt_main(int argc, char **argv)
     FILE *fi = strcmp(in, "-") ? fopen(in, "rb") : stdin;
     if (!fi) { perror(in); return 1; }
     uint8_t h[16];
-    if (fread(h, 1, 16, fi) != 16 || memcmp(h, "TiVo", 4)) { fprintf(stderr, "tivotool: %s is not a .TiVo file\n", in); return 1; }
+    if (fread(h, 1, 16, fi) != 16 || memcmp(h, "TiVo", 4)) { fprintf(stderr, "tivotool: %s is not a .TiVo file\n", in); if (fi != stdin) fclose(fi); return 1; }
     unsigned flags = (unsigned)(h[6] << 8 | h[7]);
     uint32_t mpeg_off = get32(h + 10);
     unsigned chunks = (unsigned)(h[14] << 8 | h[15]);
@@ -727,13 +727,14 @@ int tt_decrypt_main(int argc, char **argv)
     int64_t pos = 16, meta_pos = 0;
     for (unsigned i = 0; i < chunks; i++) {
         uint8_t ch[12];
-        if (fread(ch, 1, 12, fi) != 12) { fprintf(stderr, "tivotool: truncated chunk header\n"); return 1; }
+        if (fread(ch, 1, 12, fi) != 12) { fprintf(stderr, "tivotool: truncated chunk header\n"); if (fi != stdin) fclose(fi); return 1; }
         uint32_t csize = get32(ch), dsize = get32(ch + 4);
         unsigned id = (unsigned)(ch[8] << 8 | ch[9]), type = (unsigned)(ch[10] << 8 | ch[11]);
         int64_t start = pos + 12;
-        if (csize < 12) { fprintf(stderr, "tivotool: bad chunk\n"); return 1; }
+        if (csize < 12) { fprintf(stderr, "tivotool: bad chunk\n"); if (fi != stdin) fclose(fi); return 1; }
         uint8_t *data = malloc(csize - 12 + 1);
-        if (fread(data, 1, csize - 12, fi) != csize - 12) { fprintf(stderr, "tivotool: truncated chunk\n"); free(data); return 1; }
+        if (!data) { fprintf(stderr, "tivotool: out of memory\n"); if (fi != stdin) fclose(fi); return 1; }
+        if (fread(data, 1, csize - 12, fi) != csize - 12) { fprintf(stderr, "tivotool: truncated chunk\n"); free(data); if (fi != stdin) fclose(fi); return 1; }
         pos = start + (csize - 12);
         if (dsize > csize - 12) dsize = csize - 12;
         if (type == 0) {
@@ -749,6 +750,7 @@ int tt_decrypt_main(int argc, char **argv)
         } else {
             fprintf(stderr, "tivotool: unknown chunk type %u\n", type);
             free(data);
+            if (fi != stdin) fclose(fi);
             return 1;
         }
         if (metadir) {
