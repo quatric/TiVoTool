@@ -98,8 +98,10 @@ if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     curl -s -o $N/got.jpg "http://127.0.0.1:17289/files/pic.jpg" && cmp $N/got.jpg $N/share/pic.jpg || fail "HMO photo transfer"
     [ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:17289/files/notes.txt')" = 404 ] || fail "HMO served a non-media file"
     ok "HMO music and photo listing (Filter), typed transfer"
+    printf '1\n00:00:00,000 --> 00:10:00,000\n<i>Hello subtitle</i>\n\n' > $N/share/a.srt; printf '20000\ta.mpg\n' > $N/share/.tivotool-resume
     python3 tests/fake/hme_client.py 17289 | grep -q "hme ok" || fail "HME player session"
-    ok "HME player app: handshake, stream commands, pause and skip keys"
+    sleep 0.5; grep -q "a.mpg" $N/share/.tivotool-resume && [ "$(cut -f1 $N/share/.tivotool-resume | head -1)" -ge 20000 ] || fail "HME resume position not saved"
+    ok "HME player app: menu, stream commands, resume, subtitles, pause and skip keys"
     kill -INT $HMOPID 2>/dev/null; wait $HMOPID 2>/dev/null
     ok "HMO server: container XML, file transfer, traversal refused"
     unset TT_TIVO_REMOTE_PORT TT_TIVO_SCHEME TT_FAKE_LOG FAKE_TIVO

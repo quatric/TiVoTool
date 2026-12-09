@@ -864,7 +864,127 @@ static int64_t he_vint(const uint8_t *b, size_t n, size_t *o)
 }
 #define HME_STREAM_BASE 2048
 #define HME_ROWS 10
-enum { C_BG = 3000, C_FG, C_HI, F_MAIN, V_TITLE = 3100, V_ROW0 = 3110 };
+enum { C_BG = 3000, C_FG, C_HI, F_MAIN, V_TITLE = 3100, V_ROW0 = 3110, V_SUB = 3200 };
+/* ---- subtitles (.srt next to the video) and resume positions (.tivotool-resume in the shared folder) */
+typedef struct { uint32_t a, b; char *t; } cue;
+static int64_t now_ms(void)
+{
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timeval tv; gettimeofday(&tv, NULL);
+    return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+#endif
+}
+static int srt_time(const char *p, uint32_t *ms)
+{
+    int h, m, s2, x;
+    if (sscanf(p, "%d:%d:%d%*[,.]%d", &h, &m, &s2, &x) != 4) return -1;
+    *ms = (uint32_t)(((h * 60 + m) * 60 + s2) * 1000 + x);
+    return 0;
+}
+static int srt_load(const char *videopath, cue **out)
+{
+    char path[2300]; snprintf(path, sizeof path, "%s", videopath);
+    char *d = strrchr(path, '.'); if (!d) return 0;
+    strcpy(d, ".srt");
+    FILE *f = fopen(path, "rb");
+    if (!f) { strcpy(d, ".SRT"); f = fopen(path, "rb"); }
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > (8 << 20)) { fclose(f); return 0; }
+    char *buf = malloc((size_t)sz + 1); size_t rd = fread(buf, 1, (size_t)sz, f); fclose(f); buf[rd] = 0;
+    cue *c = NULL; int n = 0, cap = 0;
+    char *line = buf;
+    while (line && *line) {
+        char *nl = strchr(line, '\n'); if (nl) *nl = 0;
+        char *arrow = strstr(line, "-->");
+        if (arrow) {
+            uint32_t a, b;
+            if (!srt_time(line, &a) && !srt_time(arrow + 3, &b)) {
+                char text[1024] = ""; size_t tl = 0;
+                line = nl ? nl + 1 : NULL;
+                while (line && *line) {                    /* text lines up to the blank one */
+                    nl = strchr(line, '\n'); if (nl) *nl = 0;
+                    size_t ll = strlen(line); while (ll && (line[ll - 1] == '\r')) line[--ll] = 0;
+                    if (!ll) { line = nl ? nl + 1 : NULL; break; }
+                    if (tl + ll + 2 < sizeof text) { memcpy(text + tl, line, ll); tl += ll; text[tl++] = '\n'; }
+                    line = nl ? nl + 1 : NULL;
+                }
+                if (tl) text[tl - 1] = 0;
+                /* strip <i> style tags */
+                char clean[1024]; size_t k = 0; int tag = 0;
+                for (const char *q = text; *q && k + 1 < sizeof clean; q++) { if (*q == '<') tag = 1; else if (*q == '>') tag = 0; else if (!tag) clean[k++] = *q; }
+                clean[k] = 0;
+                if (n == cap) { cap = cap ? cap * 2 : 256; c = realloc(c, (size_t)cap * sizeof *c); }
+                c[n].a = a; c[n].b = b; c[n].t = strdup(clean); n++;
+                continue;
+            }
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    free(buf);
+    *out = c;
+    return n;
+}
+static int cue_at(const cue *c, int n, int64_t ms)
+{
+    for (int i = 0; i < n; i++) if (ms >= (int64_t)c[i].a && ms < (int64_t)c[i].b) return i;
+    return -1;
+}
+static void resume_path(const hmo *h, char *o, size_t n) { snprintf(o, n, "%s/.tivotool-resume", h->root); }
+static int64_t resume_get(const hmo *h, const char *rel)
+{
+    char p[1200]; resume_path(h, p, sizeof p);
+    FILE *f = fopen(p, "r"); if (!f) return 0;
+    char line[2300]; int64_t ms = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *tab = strchr(line, '\t'); if (!tab) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(tab + 1, rel)) { *tab = 0; ms = atoll(line); }
+    }
+    fclose(f);
+    return ms;
+}
+static void resume_put(const hmo *h, const char *rel, int64_t ms)   /* ms <= 0 forgets the entry */
+{
+    char p[1200], tmp[1300]; resume_path(h, p, sizeof p); snprintf(tmp, sizeof tmp, "%s.new", p);
+    FILE *in = fopen(p, "r"), *out = fopen(tmp, "w");
+    if (!out) { if (in) fclose(in); return; }
+    char line[2300];
+    if (in) {
+        while (fgets(line, sizeof line, in)) {
+            char cp[2300]; snprintf(cp, sizeof cp, "%s", line); cp[strcspn(cp, "\r\n")] = 0;
+            char *tab = strchr(cp, '\t'); if (tab && !strcmp(tab + 1, rel)) continue;
+            fputs(line, out);
+        }
+        fclose(in);
+    }
+    if (ms > 0) fprintf(out, "%lld\t%s\n", (long long)ms, rel);
+    fclose(out);
+    remove(p); rename(tmp, p);
+}
+static uint64_t he_vuint(const uint8_t *b, size_t n, size_t *o)
+{
+    uint64_t v = 0; int sh = 0; uint8_t ch = 0;
+    while (*o < n) { ch = b[(*o)++]; if (ch & 0x80) break; v += (uint64_t)ch << sh; sh += 7; }
+    return v + ((uint64_t)(ch & 0x7f) << sh);
+}
+static int he_string(const uint8_t *b, size_t n, size_t *o, char *out, size_t on)
+{
+    uint64_t l = he_vuint(b, n, o);
+    if (*o + l > n) return -1;
+    snprintf(out, on, "%.*s", (int)(l < on - 1 ? l : on - 1), (const char *)b + *o);
+    *o += (size_t)l;
+    return 0;
+}
+static int hme_wait(sock_t c, int ms)
+{
+    fd_set fs; FD_ZERO(&fs); FD_SET(c, &fs);
+    struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    return select((int)c + 1, &fs, NULL, NULL, &tv) > 0;
+}
+
 static void hme_stream(sock_t c, const char *hostport, const char *rel, int id)
 {
     char enc[1400], url[1600]; hbuf x;
@@ -880,12 +1000,13 @@ static void hme_color(sock_t c, int id, uint32_t argb)
     x.b[x.n++] = (uint8_t)(argb >> 24); x.b[x.n++] = (uint8_t)(argb >> 16); x.b[x.n++] = (uint8_t)(argb >> 8); x.b[x.n++] = (uint8_t)argb;
     hb_send(c, &x);
 }
-static void hme_text(sock_t c, int view, int *tid, const char *txt, int color)
+static void hme_text_f(sock_t c, int view, int *tid, const char *txt, int color, int flags)
 {
     hbuf x; int id = (*tid)++;
     hb_cmd(&x, 23, id); hb_vint(&x, F_MAIN); hb_vint(&x, color); hb_str(&x, txt); hb_send(c, &x);   /* ADD_TEXT: font, color, text */
-    hb_cmd(&x, 8, view); hb_vint(&x, id); hb_vint(&x, 1); hb_send(c, &x);                          /* left-aligned */
+    hb_cmd(&x, 8, view); hb_vint(&x, id); hb_vint(&x, flags); hb_send(c, &x);
 }
+static void hme_text(sock_t c, int view, int *tid, const char *txt, int color) { hme_text_f(c, view, tid, txt, color, 1); }   /* left-aligned */
 typedef struct { char name[256]; int dir; } hitem;
 static int hme_load(hmo *h, const char *rel, hitem *out, int max)
 {
@@ -911,6 +1032,49 @@ static void hme_menu(sock_t c, const char *rel, const hitem *it, int n, int sel,
         } else hme_text(c, V_ROW0 + r, tid, " ", C_FG);
     }
 }
+typedef struct {
+    int on;                       /* a video is playing */
+    int id;                       /* its stream resource */
+    char rel[1100];               /* path relative to the share */
+    int64_t base, wall;           /* playback clock: position at wall time, advanced at speed */
+    float speed;
+    cue *cues; int ncues, shown;  /* subtitles and the cue on screen (-1 none, -2 nothing drawn yet) */
+    int subs;                     /* subtitles switched on */
+    int64_t saved;                /* wall time of the last resume save */
+} hplay;
+static int64_t hp_pos(const hplay *p) { return p->base + (int64_t)((now_ms() - p->wall) * p->speed); }
+static void hp_set(hplay *p, int64_t pos, float speed) { p->base = pos; p->wall = now_ms(); p->speed = speed; }
+static void hp_sub(sock_t c, hplay *p, int *tid)
+{
+    int want = p->subs && p->on && p->ncues ? cue_at(p->cues, p->ncues, hp_pos(p)) : -1;
+    if (want == p->shown) return;
+    p->shown = want;
+    hme_text_f(c, V_SUB, tid, want >= 0 ? p->cues[want].t : " ", C_FG, 0x122);   /* centred, wrapped */
+}
+static void hp_begin(hmo *h, sock_t c, hplay *p, const char *hostport, const char *rel, int id, int *tid)
+{
+    hbuf x; char full[2300];
+    memset(p, 0, sizeof *p);                         /* keeps nothing from the last video */
+    p->on = 1; p->id = id; p->speed = 1.0f; p->shown = -2; p->subs = 1;
+    snprintf(p->rel, sizeof p->rel, "%s", rel);
+    snprintf(full, sizeof full, "%s/%s", h->root, rel);
+    p->ncues = srt_load(full, &p->cues);
+    hme_stream(c, hostport, rel, id);
+    int64_t r = resume_get(h, rel);
+    if (r > 5000) { hb_cmd(&x, 41, id); hb_vint(&x, r); hb_send(c, &x); hp_set(p, r, 1.0f); }   /* resume where it stopped */
+    else hp_set(p, 0, 1.0f);
+    hb_cmd(&x, 6, V_SUB); x.b[x.n++] = 1; hb_vint(&x, 0); hb_send(c, &x);
+    hp_sub(c, p, tid);
+    p->saved = now_ms();
+}
+static void hp_end(hmo *h, hplay *p, int finished)   /* remember (or forget, at the end) the position, free the cues */
+{
+    if (!p->on) return;
+    int64_t pos = hp_pos(p);
+    resume_put(h, p->rel, finished || pos < 5000 ? 0 : pos);
+    for (int i = 0; i < p->ncues; i++) free(p->cues[i].t);
+    free(p->cues); p->cues = NULL; p->ncues = 0; p->on = 0;
+}
 static void hme_session(hmo *h, sock_t c, const char *hostport)
 {
     static hitem items[1024];
@@ -928,16 +1092,25 @@ static void hme_session(hmo *h, sock_t c, const char *hostport)
     hb_cmd(&x, 8, 2); hb_vint(&x, C_BG); hb_vint(&x, 0); hb_send(c, &x);                                          /* root view: dark background */
     hb_cmd(&x, 1, V_TITLE); hb_vint(&x, 2); hb_vint(&x, 40); hb_vint(&x, 20); hb_vint(&x, 560); hb_vint(&x, 36); x.b[x.n++] = 1; hb_send(c, &x);
     for (int r = 0; r < HME_ROWS; r++) { hb_cmd(&x, 1, V_ROW0 + r); hb_vint(&x, 2); hb_vint(&x, 40); hb_vint(&x, 70 + r * 38); hb_vint(&x, 560); hb_vint(&x, 34); x.b[x.n++] = 1; hb_send(c, &x); }
+    hb_cmd(&x, 1, V_SUB); hb_vint(&x, 2); hb_vint(&x, 40); hb_vint(&x, 380); hb_vint(&x, 560); hb_vint(&x, 80); x.b[x.n++] = 0; hb_send(c, &x);  /* subtitle band, hidden */
     hb_cmd(&x, 6, 2); x.b[x.n++] = 1; hb_vint(&x, 0); hb_send(c, &x);   /* root view visible */
     hme_menu(c, rel, items, n, sel, &tid, h->name);
-    int playing = 0, id = HME_STREAM_BASE, cur = -1;   /* cur: index in items of the playing video */
+    int sid = HME_STREAM_BASE, cur = -1;   /* cur: index in items of the playing video */
+    hplay pl; memset(&pl, 0, sizeof pl);
     uint8_t ev[4096];
     while (!*h->stop) {
+        if (!hme_wait(c, 250)) {                          /* idle tick: subtitles follow the clock, position saved every 10 s */
+            if (pl.on) {
+                hp_sub(c, &pl, &tid);
+                if (now_ms() - pl.saved > 10000) { resume_put(h, pl.rel, hp_pos(&pl) > 5000 ? hp_pos(&pl) : 0); pl.saved = now_ms(); }
+            }
+            continue;
+        }
         int l = hme_event(c, ev, sizeof ev);
         if (l < 0) break;
         size_t o = 0;
         int64_t evn = he_vint(ev, (size_t)l, &o); int64_t res = he_vint(ev, (size_t)l, &o);
-        int next = 0, back = 0, redraw = 0, quit = 0;     /* next: +1/-1 video; back: leave playback */
+        int next = 0, back = 0, redraw = 0, quit = 0, finished = 0;     /* next: +1/-1 video; back: leave playback */
         if (evn == 4) {                                   /* key */
             int64_t act = he_vint(ev, (size_t)l, &o), key = he_vint(ev, (size_t)l, &o);
             if (act == 1 || act == 2) {
@@ -950,11 +1123,11 @@ static void hme_session(hmo *h, sock_t c, const char *hostport)
                             snprintf(rel + rl, sizeof rel - rl, "%s%s", rl ? "/" : "", items[sel].name);
                             n = hme_load(h, rel, items, 1024); sel = 0; redraw = 1;
                         } else {
-                            cur = sel; id++; playing = 1;
+                            cur = sel; sid++;
                             hb_cmd(&x, 6, 2); x.b[x.n++] = 1; hb_vint(&x, 0); hb_send(c, &x);
                             for (int r = 0; r <= HME_ROWS; r++) { hb_cmd(&x, 6, r ? V_ROW0 + r - 1 : V_TITLE); x.b[x.n++] = 0; hb_vint(&x, 0); hb_send(c, &x); }
                             char full[1100]; snprintf(full, sizeof full, "%s%s%s", rel, rel[0] ? "/" : "", items[cur].name);
-                            hme_stream(c, hostport, full, id);
+                            hp_begin(h, c, &pl, hostport, full, sid, &tid);
                         }
                     } else if (act == 1 && (key == 4 || key == 28)) {
                         char *sl = strrchr(rel, '/');
@@ -962,11 +1135,12 @@ static void hme_session(hmo *h, sock_t c, const char *hostport)
                         else quit = 1;
                     }
                 } else if (act == 1) switch (key) {       /* playing */
-                    case 7: hb_cmd(&x, 42, id); hb_float(&x, 1.0f); hb_send(c, &x); playing = 1; break;
-                    case 8: hb_cmd(&x, 42, id); hb_float(&x, 0.0f); hb_send(c, &x); playing = 0; break;
-                    case 6: hb_cmd(&x, 42, id); hb_float(&x, playing ? 0.0f : 1.0f); hb_send(c, &x); playing = !playing; break;
-                    case 11: hb_cmd(&x, 42, id); hb_float(&x, 3.0f); hb_send(c, &x); break;
-                    case 10: hb_cmd(&x, 42, id); hb_float(&x, -3.0f); hb_send(c, &x); break;
+                    case 7: hb_cmd(&x, 42, sid); hb_float(&x, 1.0f); hb_send(c, &x); hp_set(&pl, hp_pos(&pl), 1.0f); break;
+                    case 8: hb_cmd(&x, 42, sid); hb_float(&x, 0.0f); hb_send(c, &x); hp_set(&pl, hp_pos(&pl), 0.0f); break;
+                    case 6: { float ns = pl.speed == 0.0f ? 1.0f : 0.0f; hb_cmd(&x, 42, sid); hb_float(&x, ns); hb_send(c, &x); hp_set(&pl, hp_pos(&pl), ns); break; }
+                    case 11: hb_cmd(&x, 42, sid); hb_float(&x, 3.0f); hb_send(c, &x); hp_set(&pl, hp_pos(&pl), 3.0f); break;
+                    case 10: hb_cmd(&x, 42, sid); hb_float(&x, -3.0f); hb_send(c, &x); hp_set(&pl, hp_pos(&pl), -3.0f); break;
+                    case 25: pl.subs = !pl.subs; pl.shown = -2; hp_sub(c, &pl, &tid); break;   /* info: subtitles on/off */
                     case 13: next = 1; break;
                     case 12: next = -1; break;
                     case 28: case 4: back = 1; break;
@@ -979,27 +1153,36 @@ static void hme_session(hmo *h, sock_t c, const char *hostport)
             for (int i = 0; i < 4; i++) r[i] = he_vint(ev, (size_t)l, &o);
             (void)fc;
             hb_cmd(&x, 62, 1); for (int i = 0; i < 4; i++) hb_vint(&x, r[i]); hb_send(c, &x);
-        } else if (evn == 3 && res == id && cur >= 0) {    /* stream status: move on when it finishes */
-            int64_t st = he_vint(ev, (size_t)l, &o);
-            if (st == 9 || st == 11) next = 1;
+        } else if (evn == 3 && res == sid && cur >= 0) {   /* stream status */
+            int64_t st = he_vint(ev, (size_t)l, &o), cnt = he_vint(ev, (size_t)l, &o);
+            for (int64_t i = 0; i < cnt && o < (size_t)l; i++) {      /* key/value strings: a position, if the TiVo reports one, corrects the clock */
+                char k[48], v[96];
+                if (he_string(ev, (size_t)l, &o, k, sizeof k) || he_string(ev, (size_t)l, &o, v, sizeof v)) break;
+                if (!strcasecmp(k, "position") || !strcasecmp(k, "pos")) hp_set(&pl, atoll(v), pl.speed);
+            }
+            if (st == 9 || st == 11) { next = 1; finished = 1; }
         }
         if (quit) { hb_cmd(&x, 40, 1); x.b[x.n++] = 0; hb_send(c, &x); break; }
         if (next && cur >= 0) {                            /* next or previous video in this folder */
             int k = cur, tries = 0;
             do { k = (k + next + n) % n; tries++; } while (items[k].dir && tries <= n);
-            hb_cmd(&x, 46, id); hb_send(c, &x);
-            cur = k; sel = k; id++; playing = 1;
+            hp_end(h, &pl, finished);
+            hb_cmd(&x, 46, sid); hb_send(c, &x);
+            cur = k; sel = k; sid++;
             char full[1100]; snprintf(full, sizeof full, "%s%s%s", rel, rel[0] ? "/" : "", items[cur].name);
-            hme_stream(c, hostport, full, id);
+            hp_begin(h, c, &pl, hostport, full, sid, &tid);
         }
         if (back) {                                        /* stop playback, show the menu again */
-            hb_cmd(&x, 46, id); hb_send(c, &x);
+            hp_end(h, &pl, 0);
+            hb_cmd(&x, 6, V_SUB); x.b[x.n++] = 0; hb_vint(&x, 0); hb_send(c, &x);
+            hb_cmd(&x, 46, sid); hb_send(c, &x);
             hb_cmd(&x, 8, 2); hb_vint(&x, C_BG); hb_vint(&x, 0); hb_send(c, &x);
             for (int r = 0; r <= HME_ROWS; r++) { hb_cmd(&x, 6, r ? V_ROW0 + r - 1 : V_TITLE); x.b[x.n++] = 1; hb_vint(&x, 0); hb_send(c, &x); }
             cur = -1; redraw = 1;
         }
         if (redraw) hme_menu(c, rel, items, n, sel, &tid, h->name);
     }
+    hp_end(h, &pl, 0);                                     /* the TiVo left mid-video: keep the position */
 }
 
 /* announce and answer for _tivo-hme._tcp so the app shows up in the TiVo's list of HME applications */

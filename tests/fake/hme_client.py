@@ -57,6 +57,9 @@ event(4, 2, 1, 6, 0)        # select: play it
 d, o, sid = until(26)
 n, o = vuint(d, o); first = d[o:o+n].decode(); assert first.endswith("/files/a.mpg"), first
 event(4, sid, 1, 8, 0)      # pause
+d, o, i = until(41, sid); v, o = vint(d, o); assert v == 20000, v     # resumed where the last session stopped
+d, o, i = until(23); n, o2 = 0, 0; assert b"Hello subtitle" in d, d      # subtitle cue from a.srt drawn
+event(4, sid, 1, 8, 0)      # pause
 d, o, i = until(42, sid); assert struct.unpack("!f", d[o:o+4])[0] == 0.0
 event(4, sid, 1, 13, 0)     # advance: next video
 until(46, sid); d, o, sid2 = until(26); assert sid2 == sid + 1

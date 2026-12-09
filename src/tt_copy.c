@@ -251,16 +251,18 @@ static int write_bak(tt_disk *d, tt_src *out, int swabbed, const tt_copy_opts *o
 /* ------------------------------------------------- MFS Live (WinMFS / DvrBARS "MFSLIVEV002") ----
  * Written to the layout read by open_live in tt_bak.c (worked out from 13 real backups): 0xC4 header, the boot sector,
  * the boot-set partitions (kernel, root, var of the active slot) and the MFS application partitions each as one zlib
- * stream, and the stream data of the recordings as {fsid, sectors, 0, 0, start} runs. Header words at 0x70 and 0x84
- * are statistics WinMFS keeps whose meaning is not known; they are written as 0. Not tested with WinMFS itself. */
+ * stream, and the stream data of the recordings as {fsid, sectors, 0, 0, start} runs. Header word 0x70 is the highest inode
+ * written, 0x74 the run count, 0x7c 1 + the partition sizes and 0x84 the file size in sectors (all from the WinMFS disassembly). Not tested with WinMFS itself. */
 typedef struct { uint32_t fsid; uint64_t sec, cnt; } lrun; /* fsid field holds the inode number written to the run header */
-typedef struct { lrun *v; size_t n, cap; uint32_t fsid; uint64_t zf[64], zs[64]; int nz; tt_mfs *m_; } lscan;
+typedef struct { lrun *v; size_t n, cap; uint32_t fsid; uint64_t left; int swab; uint64_t zf[64], zs[64]; int nz; tt_mfs *m_; } lscan;
 static int lrun_cb(uint64_t sec, uint64_t cnt, void *ud)
 {
     lscan *l = ud;
     int in = 0;
     for (int i = 0; i < l->nz; i++) if (sec >= l->zf[i] && sec + cnt <= l->zf[i] + l->zs[i]) in = 1;
-    if (!in) return 0;
+    if (!in || !l->left) return 0;
+    if (cnt > l->left) cnt = l->left;   /* WinMFS stops at blocksize * blockused bytes of each stream */
+    l->left -= cnt;
     if (l->n == l->cap) { l->cap = l->cap ? l->cap * 2 : 256; l->v = realloc(l->v, l->cap * sizeof *l->v); }
     l->v[l->n++] = (lrun){l->fsid, sec, cnt};
     return 0;
@@ -268,9 +270,12 @@ static int lrun_cb(uint64_t sec, uint64_t cnt, void *ud)
 static int lino_cb(const tt_inode *in, void *ud)
 {
     lscan *l = ud;
-    /* only the small system streams (loopsets, demo and the like), never recordings: in 12 of 13 real WinMFS backups every kept
-     * stream has fsid <= 2421 and every skipped one >= 3287, so the cut is put at 3000 */
-    if (in->type == 2 && in->fsid <= 3000 && in->blockused) {
+    /* only the small system streams (loopsets, demo and the like), never recordings. WinMFS (disassembled) skips a stream when
+     * a value of its inode passes a per-drive limit, except on byte swapped drives (Series 1), where it keeps everything.
+     * The field and limit are not known; fsid <= 3000 reproduces the kept set of the real Series 2 backups (kept fsids
+     * <= 2417, skipped >= 3397), though not those of the 11.x TiVo HD ones. */
+    if (in->type == 2 && (l->swab || in->fsid <= 3000) && in->blockused) {
+        l->left = ((uint64_t)in->blocksize * in->blockused) >> 9;
         const uint8_t *r = in->raw;
         l->fsid = tt_mfs_lsb(l->m_) ? (uint32_t)(r[16] | r[17] << 8 | r[18] << 16 | (uint32_t)r[19] << 24) : (uint32_t)(r[19] | r[18] << 8 | r[17] << 16 | (uint32_t)r[16] << 24);
         tt_mfs_runs(l->m_, in, lrun_cb, l);
@@ -360,12 +365,12 @@ static int write_live(tt_disk *d, tt_src *out, int swab, const tt_copy_opts *o, 
         put64(r + 32, c);
     }
     uint64_t media_at = pos;
-    uint32_t nruns = 0;
+    uint32_t nruns = 0, maxino = 0;
     if (!rc) {
         char e[160];
         tt_mfs *m = tt_mfs_open(d, e, sizeof e);
         lscan l = {0};
-        l.m_ = m;
+        l.m_ = m; l.swab = swab;
         if (m) {
             for (int i = 0; i < tt_mfs_nzones(m) && l.nz < 64; i++) { int t; uint64_t f, s2, fr; tt_mfs_zone_info(m, i, &t, &f, &s2, &fr); if (t == 2) { l.zf[l.nz] = f; l.zs[l.nz] = s2; l.nz++; } }
             tt_mfs_foreach_inode(m, lino_cb, &l);
@@ -389,6 +394,7 @@ static int write_live(tt_disk *d, tt_src *out, int swab, const tt_copy_opts *o, 
                 off += n; nruns++;
             }
         }
+        for (size_t i = 0; i < l.n; i++) if (l.v[i].fsid > maxino) maxino = l.v[i].fsid;
         free(buf); free(l.v);
         if (m) tt_mfs_close(m);
     }
@@ -397,7 +403,14 @@ static int write_live(tt_disk *d, tt_src *out, int swab, const tt_copy_opts *o, 
         snprintf((char *)hdr + 0x20, 32, "not set in MFS");
         hdr[0x60] = swab ? 1 : 0; hdr[0x62] = 3;
         put32(hdr + 0x68, (uint32_t)n1); put32(hdr + 0x6c, (uint32_t)n2); put32(hdr + 0x74, nruns);
-        put32(hdr + 0x78, napp && app[0]->sectors == 0x90000 ? 0x80000 : 0x40000); /* 0x80000 on every 11.x image, 0x40000 on all others seen */ put32(hdr + 0x7c, (uint32_t)d->sectors);
+        put32(hdr + 0x78, napp && app[0]->sectors == 0x90000 ? 0x80000 : 0x40000); /* 0x80000 on every 11.x image, 0x40000 on all others seen */ {
+            uint64_t sum = 1;                         /* WinMFS: 1 + the sizes of every partition but the map and swap */
+            for (int i = 0; i < d->nparts; i++) { int nn = d->parts[i].num; if ((nn >= 2 && nn <= 7) || nn == 9) sum += d->parts[i].sectors; }
+            for (int k = 0; k < n2; k++) sum += mm.mfs[k]->sectors;
+            put64(hdr + 0x7c, sum);
+            put32(hdr + 0x70, maxino);                 /* highest inode number written */
+            put64(hdr + 0x84, pos / 512);              /* file size in sectors */
+        }
         put64(hdr + 0x8c, t1); put64(hdr + 0x94, t2); put64(hdr + 0x9c, media_at); put64(hdr + 0xa4, d1); put64(hdr + 0xac, d2);
         time_t now = time(NULL);
         struct tm *tmv = localtime(&now);
