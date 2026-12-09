@@ -581,6 +581,28 @@ void tt_np_filename(const tt_np_item *it, const char *ext, char *out, size_t n)
     for (char *q = out; *q; q++) if (strchr("/\\:*?\"<>|", *q) || (unsigned char)*q < 32) *q = '_';
 }
 
+int tt_tivo_status(const char *tsn, char *out, size_t on, char *err, size_t el)
+{
+    size_t l = strlen(tsn);
+    if (l < 8 || l > 24) { seterr(err, el, "a TSN is the 15 or 16 digit service number on the sticker at the back of the TiVo%s", ""); return -1; }
+    for (const char *c = tsn; *c; c++) if (!isalnum((unsigned char)*c)) { seterr(err, el, "a TSN has only letters and digits (remove dashes and spaces)%s", ""); return -1; }
+    const char *url = getenv("TT_TSN_URL"); /* tests point this at a fake */
+    char cmd[400], qu[300];
+    shq(url ? url : "https://account.tivodatabase.com/", qu, sizeof qu);
+    snprintf(cmd, sizeof cmd, "curl -sS -m 25 -L --data-urlencode form_key=%s %s", tsn, qu);
+    size_t len;
+    char *html = run_capture(cmd, &len);
+    if (!html || !len) { free(html); seterr(err, el, "no answer from account.tivodatabase.com (check the internet connection and that curl is installed)%s", ""); return -1; }
+    char *p = strstr(html, "id=\"type\"");
+    char *gt = p ? strchr(p, '>') : NULL, *end = gt ? strstr(gt, "</p>") : NULL;
+    if (!end) { free(html); seterr(err, el, "the TiVo account site did not return a result (it may have changed)%s", ""); return -1; }
+    *end = 0;
+    snprintf(out, on, "%s", gt + 1);
+    xml_unesc(out);
+    free(html);
+    return 0;
+}
+
 /* ---------------------------------------------------------------------- HMO server */
 typedef struct {
     char root[1024], name[64];

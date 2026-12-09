@@ -399,7 +399,9 @@ static int tv_n;
 static volatile int tv_hmostop, tv_hmoon;
 static char tv_dir[1024];
 typedef struct { char ip[64], mak[64], k[32], url[512], out[1024], msg[400]; tt_np_item *it; int n; } tvjob;
-static gboolean tv_say_idle(gpointer p) { tvjob *j = p; gtk_label_set_text(GTK_LABEL(tv_msg), j->msg); if (j->k[0] == '@') gtk_entry_set_text(GTK_ENTRY(tv_ip), j->ip); g_free(j); return FALSE; }
+static GtkWidget *tv_tsn, *tv_st;
+static char tv_found_tsn[24];
+static gboolean tv_say_idle(gpointer p) { tvjob *j = p; gtk_label_set_text(GTK_LABEL(tv_msg), j->msg); if (j->k[0] == '@') { gtk_entry_set_text(GTK_ENTRY(tv_ip), j->ip); if (tv_found_tsn[0] && tv_tsn) gtk_entry_set_text(GTK_ENTRY(tv_tsn), tv_found_tsn); } g_free(j); return FALSE; }
 static void tv_say(const char *m, const char *ip) { tvjob *j = g_new0(tvjob, 1); snprintf(j->msg, sizeof j->msg, "%s", m); if (ip) { snprintf(j->ip, sizeof j->ip, "%s", ip); j->k[0] = '@'; } g_idle_add(tv_say_idle, j); }
 static gboolean tv_list_idle(gpointer p)
 {
@@ -426,6 +428,7 @@ static gpointer tv_find_main(gpointer u)
     int n = tt_tivo_discover(t, 16, 4000);
     if (n <= 0) { tv_say("No TiVo answered; type its address from its network settings.", NULL); return NULL; }
     char b[200]; snprintf(b, sizeof b, "Found %s (%s) at %s", t[0].name, t[0].platform, t[0].ip);
+    snprintf(tv_found_tsn, sizeof tv_found_tsn, "%s", t[0].tsn);
     tv_say(b, t[0].ip);
     return NULL;
 }
@@ -467,6 +470,34 @@ static tvjob *tv_mkjob(void)
     snprintf(j->mak, sizeof j->mak, "%s", gtk_entry_get_text(GTK_ENTRY(tv_mak)));
     if (!j->mak[0] && getenv("TIVO_MAK")) snprintf(j->mak, sizeof j->mak, "%s", getenv("TIVO_MAK"));
     return j;
+}
+typedef struct { char tsn[40], msg[320]; int rc, good; } stjob;
+static gboolean tv_st_idle(gpointer p)
+{
+    stjob *j = p;
+    char *esc = g_markup_escape_text(j->msg, -1);
+    char *mk = g_strdup_printf("<span size=\"x-large\" weight=\"bold\" foreground=\"%s\">%s</span>", j->rc ? "#c0392b" : (j->good ? "#2e9e55" : "#d98a00"), esc);
+    gtk_label_set_markup(GTK_LABEL(tv_st), mk);
+    g_free(esc); g_free(mk); g_free(j);
+    return FALSE;
+}
+static gpointer tv_st_main(gpointer p)
+{
+    stjob *j = p; char out[300] = "", e[300] = "";
+    j->rc = tt_tivo_status(j->tsn, out, sizeof out, e, sizeof e);
+    snprintf(j->msg, sizeof j->msg, "%s", j->rc ? e : out);
+    j->good = !j->rc && (strcasestr(out, "Lifetime") || strcasestr(out, "Good Standing"));
+    g_idle_add(tv_st_idle, j);
+    return NULL;
+}
+static void tv_on_status(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    stjob *j = g_new0(stjob, 1);
+    const char *t = gtk_entry_get_text(GTK_ENTRY(tv_tsn));
+    for (size_t i = 0, k = 0; t[i] && k + 1 < sizeof j->tsn; i++) if (t[i] != ' ' && t[i] != '-') j->tsn[k++] = t[i];
+    gtk_label_set_text(GTK_LABEL(tv_st), "Checking...");
+    g_thread_unref(g_thread_new("status", tv_st_main, j));
 }
 static void tv_on_find(GtkWidget *w, gpointer u) { (void)w; (void)u; gtk_label_set_text(GTK_LABEL(tv_msg), "Looking for TiVos..."); g_thread_unref(g_thread_new("find", tv_find_main, NULL)); }
 static void tv_on_key(GtkWidget *w, gpointer u)
@@ -536,7 +567,27 @@ static void on_tivo(GtkWidget *w, gpointer u)
     gtk_container_set_border_width(GTK_CONTAINER(vb), 8);
     GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_container_set_border_width(GTK_CONTAINER(outer), 8);
-    gtk_container_add(GTK_CONTAINER(tv_win), outer);
+    GtkWidget *nb = gtk_notebook_new();
+    gtk_container_add(GTK_CONTAINER(tv_win), nb);
+    gtk_notebook_append_page(GTK_NOTEBOOK(nb), outer, gtk_label_new("Remote & Recordings"));
+    /* Account Status tab: a TiVo's service state from account.tivodatabase.com, looked up by its TSN */
+    GtkWidget *sp = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10), *srow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_container_set_border_width(GTK_CONTAINER(sp), 24);
+    gtk_box_pack_start(GTK_BOX(sp), gtk_label_new("TiVo service number (TSN), from the sticker at the back of the TiVo:"), FALSE, FALSE, 0);
+    gtk_label_set_xalign(GTK_LABEL(gtk_container_get_children(GTK_CONTAINER(sp))->data), 0);
+    tv_tsn = gtk_entry_new(); gtk_entry_set_placeholder_text(GTK_ENTRY(tv_tsn), "TSN, e.g. 6500...");
+    gtk_widget_set_size_request(tv_tsn, 300, -1);
+    GtkWidget *sfind = gtk_button_new_with_label("Find TiVos"), *scheck = gtk_button_new_with_label("Check Status");
+    g_signal_connect(sfind, "clicked", G_CALLBACK(tv_on_find), NULL);
+    g_signal_connect(scheck, "clicked", G_CALLBACK(tv_on_status), NULL);
+    gtk_box_pack_start(GTK_BOX(srow), tv_tsn, FALSE, FALSE, 0); gtk_box_pack_start(GTK_BOX(srow), sfind, FALSE, FALSE, 0); gtk_box_pack_start(GTK_BOX(srow), scheck, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(sp), srow, FALSE, FALSE, 0);
+    tv_st = gtk_label_new(""); gtk_label_set_xalign(GTK_LABEL(tv_st), 0);
+    gtk_box_pack_start(GTK_BOX(sp), tv_st, FALSE, FALSE, 16);
+    GtkWidget *note = gtk_label_new("Only the TSN is sent, to account.tivodatabase.com. Find TiVos fills it in for a TiVo on your network. A TiVo with lifetime service is the one you want; \"Never Set Up\" or an inactive state means the TiVo has no subscription.");
+    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE); gtk_label_set_xalign(GTK_LABEL(note), 0);
+    gtk_box_pack_start(GTK_BOX(sp), note, FALSE, FALSE, 0);
+    gtk_notebook_append_page(GTK_NOTEBOOK(nb), sp, gtk_label_new("Account Status"));
     /* the remote: a dark body with the buttons from remote_layout.h, coloured with CSS */
     GtkWidget *fx = gtk_fixed_new();
     gtk_widget_set_size_request(fx, REMOTE_W, REMOTE_H);

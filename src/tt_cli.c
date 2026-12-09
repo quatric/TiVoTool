@@ -383,6 +383,13 @@ static int cmd_tivo(int argc, char **argv)
         if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
         return 0;
     }
+    if (!strcmp(sub, "status")) {   /* tivotool tivo status <TSN> */
+        if (np < 1) { fprintf(stderr, "usage: tivotool tivo status <TSN>   (the service number on the back of the TiVo)\n"); return 2; }
+        char st[300];
+        if (tt_tivo_status(pos[0], st, sizeof st, e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        printf("%s\n", st);
+        return 0;
+    }
     if (!strcmp(sub, "nowplaying") || !strcmp(sub, "pull")) {
         if (np < 1) { usage(); return 2; }
         if (!mak[0]) read_mak(mak, sizeof mak);

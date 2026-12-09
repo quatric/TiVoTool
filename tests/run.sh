@@ -83,6 +83,11 @@ if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     cmp "$(ls $N/ext/*.mpg | head -1)" $T/x.plain.mpg || fail "extract all content"
     [ -z "$(ls $N/ext | grep -i 'TiVo')" ] || fail "extract left the encrypted file behind"
     ok "Now Playing list, recording download (single and all), extract all and decrypt chain"
+    TT_TSN_URL=http://127.0.0.1:18081/ $TT tivo status 6500001234567890 | grep -q "6500001234567890: Product Lifetime Service & more" || fail "TiVo account status"
+    grep -q "TSN 6500001234567890" $N/fake.log || fail "TSN not posted"
+    $TT tivo status "65 00" >/dev/null 2>&1 && fail "bad TSN accepted"
+    ok "TiVo account status lookup (TSN posted, answer parsed, bad TSN refused)"
+
     kill $FAKEPID 2>/dev/null
     head -c 300000 /dev/zero > $N/share/a.mpg; head -c 100 /dev/zero > $N/share/sub/b.ts
     head -c 5000 /dev/urandom > $N/share/song.mp3; head -c 3000 /dev/urandom > $N/share/pic.jpg; echo x > $N/share/notes.txt

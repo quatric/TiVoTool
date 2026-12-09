@@ -12,7 +12,10 @@
 #include "remote_layout.h"
 #include "remote_icons.h"
 
-enum { C_IP = 500, C_MAK, C_FIND, C_NP, C_DL, C_HMO, C_LIST, C_MSG, C_KEY0 = 600 };
+enum { C_IP = 500, C_MAK, C_FIND, C_NP, C_DL, C_HMO, C_LIST, C_MSG, C_TABS, C_TSLBL, C_TSN, C_TSFIND, C_TSCHK, C_TSRES, C_TSNOTE, C_KEY0 = 600 };
+#define WM_STAT (WM_APP + 12)
+static HWND g_tsn, g_tsres;
+static COLORREF g_tscol = RGB(120, 120, 120);
 #define WM_SAY (WM_APP + 10)
 #define WM_LIST (WM_APP + 11)
 static HBITMAP g_ic[REMOTE_N]; /* premultiplied 32-bit icon bitmaps, 0 for text-only buttons */
@@ -31,7 +34,7 @@ static DWORD WINAPI t_find(LPVOID p)
     tt_tivo t[16];
     int n = tt_tivo_discover(t, 16, 4000);
     if (n <= 0) { say("No TiVo answered; type its address from its network settings."); return 0; }
-    char b[200]; snprintf(b, sizeof b, "FOUND %s|Found %s (%s) at %s", t[0].ip, t[0].name, t[0].platform, t[0].ip);
+    char b[260]; snprintf(b, sizeof b, "FOUND %s|Found %s (%s) at %s|%s", t[0].ip, t[0].name, t[0].platform, t[0].ip, t[0].tsn);
     say(b);
     return 0;
 }
@@ -66,6 +69,16 @@ static DWORD WINAPI t_hmo(LPVOID p)
     if (tt_hmo_serve(g_dir, 7288, "TiVoTool", &g_hmostop, e, sizeof e)) { say(e); g_hmoon = 0; }
     return 0;
 }
+static DWORD WINAPI t_status(LPVOID p)
+{
+    char *tsn = p, out[300] = "", e[300] = "";
+    int rc = tt_tivo_status(tsn, out, sizeof out, e, sizeof e);
+    int good = !rc && (strstr(out, "Lifetime") || strstr(out, "Good Standing"));
+    char *m = _strdup(rc ? e : out);
+    PostMessageA(g_w, WM_STAT, rc ? 2 : good ? 1 : 0, (LPARAM)m);
+    free(tsn);
+    return 0;
+}
 static job *mkjob(void)
 {
     job *j = calloc(1, sizeof *j);
@@ -79,6 +92,15 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     case WM_COMMAND: {
         int id = LOWORD(wp);
         if (id == C_FIND) { SetWindowTextA(g_msg, "Looking for TiVos..."); CloseHandle(CreateThread(NULL, 0, t_find, NULL, 0, NULL)); }
+        else if (id == C_TSFIND) { SetWindowTextA(g_msg, "Looking for TiVos..."); CloseHandle(CreateThread(NULL, 0, t_find, NULL, 0, NULL)); }
+        else if (id == C_TSCHK) {
+            char raw[64], *t = malloc(64); int k = 0;
+            GetWindowTextA(g_tsn, raw, sizeof raw);
+            for (int i = 0; raw[i] && k < 62; i++) if (raw[i] != ' ' && raw[i] != '-') t[k++] = raw[i];
+            t[k] = 0;
+            g_tscol = RGB(120, 120, 120); SetWindowTextA(g_tsres, "Checking...");
+            CloseHandle(CreateThread(NULL, 0, t_status, t, 0, NULL));
+        }
         else if (id >= C_KEY0 && id < C_KEY0 + REMOTE_N) {
             job *j = mkjob();
             if (!j->ip[0]) { SetWindowTextA(g_msg, "Enter the TiVo's address first."); free(j); break; }
@@ -114,7 +136,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     }
     case WM_SAY: {
         char *s = (char *)lp;
-        if (!strncmp(s, "FOUND ", 6)) { char *bar = strchr(s, '|'); *bar = 0; SetWindowTextA(g_ip, s + 6); SetWindowTextA(g_msg, bar + 1); }
+        if (!strncmp(s, "FOUND ", 6)) { char *bar = strchr(s, '|'); *bar = 0; SetWindowTextA(g_ip, s + 6); char *b2 = strrchr(bar + 1, '|'); if (b2) { *b2 = 0; if (b2[1]) SetWindowTextA(g_tsn, b2 + 1); } SetWindowTextA(g_msg, bar + 1); }
         else SetWindowTextA(g_msg, s);
         free(s);
         return 0;
@@ -162,7 +184,27 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         }
         return TRUE;
     }
-    case WM_CTLCOLORSTATIC: if ((HWND)lp == GetDlgItem(w, 499)) { static HBRUSH bb; if (!bb) bb = CreateSolidBrush(RGB((REMOTE_BODY >> 16) & 255, (REMOTE_BODY >> 8) & 255, REMOTE_BODY & 255)); return (LRESULT)bb; } break;
+    case WM_STAT: {
+        char *m = (char *)lp;
+        g_tscol = wp == 2 ? RGB(192, 57, 43) : wp == 1 ? RGB(46, 158, 85) : RGB(217, 138, 0);
+        SetWindowTextA(g_tsres, m); free(m);
+        return 0;
+    }
+    case WM_NOTIFY: {
+        NMHDR *nh = (NMHDR *)lp;
+        if (nh->idFrom == C_TABS && nh->code == TCN_SELCHANGE) {
+            int sel = TabCtrl_GetCurSel(nh->hwndFrom);
+            for (HWND c = GetWindow(w, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) {
+                int id = GetDlgCtrlID(c);
+                if (id == C_TABS) continue;
+                int st = id >= C_TSLBL && id <= C_TSNOTE;
+                ShowWindow(c, (sel == 1) == st ? SW_SHOW : SW_HIDE);
+            }
+        }
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC: if ((HWND)lp == g_tsres) { SetTextColor((HDC)wp, g_tscol); SetBkMode((HDC)wp, TRANSPARENT); return (LRESULT)GetSysColorBrush(COLOR_BTNFACE); }
+        if ((HWND)lp == GetDlgItem(w, 499)) { static HBRUSH bb; if (!bb) bb = CreateSolidBrush(RGB((REMOTE_BODY >> 16) & 255, (REMOTE_BODY >> 8) & 255, REMOTE_BODY & 255)); return (LRESULT)bb; } break;
     case WM_CLOSE: ShowWindow(w, SW_HIDE); return 0;
     }
     return DefWindowProcA(w, m, wp, lp);
@@ -173,10 +215,11 @@ void tt_win_tivo_show(HWND parent)
     WNDCLASSA wc = {0};
     wc.lpfnWndProc = proc; wc.hInstance = GetModuleHandle(NULL); wc.lpszClassName = "TiVoToolTivo"; wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     RegisterClassA(&wc);
-    g_w = CreateWindowA("TiVoToolTivo", "TiVo", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 1030, 660, parent, NULL, wc.hInstance, NULL);
+    g_w = CreateWindowA("TiVoToolTivo", "TiVo", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 1030, 700, parent, NULL, wc.hInstance, NULL);
     HINSTANCE hi = wc.hInstance;
     HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-#define MK(cls, txt, st, x, y, w_, h, id) CreateWindowA(cls, txt, WS_CHILD | WS_VISIBLE | (st), x, y, w_, h, g_w, (HMENU)(UINT_PTR)(id), hi, NULL)
+#define OY 32   /* the tab strip */
+#define MK(cls, txt, st, x, y, w_, h, id) CreateWindowA(cls, txt, WS_CHILD | WS_VISIBLE | (st), x, (y) + OY, w_, h, g_w, (HMENU)(UINT_PTR)(id), hi, NULL)
     /* the remote on the left: a dark body with owner-drawn buttons from remote_layout.h */
     HWND body = MK("STATIC", "", 0, 12, 12, REMOTE_W, REMOTE_H, 499);
     (void)body;
@@ -205,6 +248,20 @@ void tt_win_tivo_show(HWND parent)
     for (int i = 0; i < 4; i++) { LVCOLUMNA c = {0}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (char *)cols[i].t; c.cx = cols[i].w; ListView_InsertColumn(g_list, i, &c); }
     g_hmo = MK("BUTTON", "Share Folder to TiVo (HMO)...", BS_PUSHBUTTON, 270, 530, 220, 28, C_HMO);
     g_msg = MK("STATIC", "Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info.", 0, 270, 570, 740, 20, C_MSG);
+    /* tab strip and the Account Status tab (hidden until selected) */
+    INITCOMMONCONTROLSEX icc = {sizeof icc, ICC_TAB_CLASSES}; InitCommonControlsEx(&icc);
+    HWND tabs = CreateWindowA(WC_TABCONTROLA, "", WS_CHILD | WS_VISIBLE | TCS_FOCUSNEVER, 12, 4, 360, 26, g_w, (HMENU)(UINT_PTR)C_TABS, hi, NULL);
+    TCITEMA ti = {0}; ti.mask = TCIF_TEXT;
+    ti.pszText = (char *)"Remote && Recordings"; TabCtrl_InsertItem(tabs, 0, &ti);
+    ti.pszText = (char *)"Account Status"; TabCtrl_InsertItem(tabs, 1, &ti);
+    MK("STATIC", "TiVo service number (TSN), from the sticker at the back of the TiVo:", 0, 40, 36, 700, 20, C_TSLBL);
+    g_tsn = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 40, 64, 300, 26, C_TSN);
+    MK("BUTTON", "Find TiVos", BS_PUSHBUTTON, 350, 62, 100, 30, C_TSFIND);
+    MK("BUTTON", "Check Status", BS_PUSHBUTTON, 456, 62, 120, 30, C_TSCHK);
+    g_tsres = MK("STATIC", "", 0, 40, 120, 900, 40, C_TSRES);
+    MK("STATIC", "Only the TSN is sent, to account.tivodatabase.com. Find TiVos fills it in for a TiVo on your network. A TiVo with lifetime service is the one you want; \"Never Set Up\" or an inactive state means the TiVo has no subscription.", 0, 40, 190, 900, 60, C_TSNOTE);
+    for (int id = C_TSLBL; id <= C_TSNOTE; id++) ShowWindow(GetDlgItem(g_w, id), SW_HIDE);
     for (HWND c = GetWindow(g_w, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) SendMessage(c, WM_SETFONT, (WPARAM)f, TRUE);
+    { LOGFONTA lf; GetObjectA(f, sizeof lf, &lf); lf.lfHeight = -20; lf.lfWeight = FW_BOLD; SendMessage(g_tsres, WM_SETFONT, (WPARAM)CreateFontIndirectA(&lf), TRUE); }
     ShowWindow(g_w, SW_SHOW);
 }

@@ -218,6 +218,8 @@ int tt_tivo_extract(const char *ip, const char *mak, const char *url, const char
 /* "Title - Episode [date]" with characters that are not allowed in file names replaced, plus ext (like ".mpg") */
 void tt_np_filename(const tt_np_item *it, const char *ext, char *out, size_t n);
 int tt_decrypt_main(int argc, char **argv);
+/* ask account.tivodatabase.com what service state a TiVo has (the TSN is the only thing sent); out gets e.g. "Product Lifetime Service" */
+int tt_tivo_status(const char *tsn, char *out, size_t on, char *err, size_t el);
 int tt_hmo_serve(const char *dir, int port, const char *name, volatile int *stop, char *err, size_t el);
 /* mobipeg (quatric/mobipeg) fetch for .ty viewing: returns 0 and the path of the binary */
 int tt_mobipeg_get(char *path, size_t n, char *err, size_t el);

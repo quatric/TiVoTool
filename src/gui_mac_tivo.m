@@ -14,6 +14,9 @@
     volatile int hmoStop;
     BOOL hmoOn;
     NSButton *hmoBtn;
+    NSView *pane1, *pane2;
+    NSSegmentedControl *tabs;
+    NSTextField *tsn, *stText;
 }
 @end
 
@@ -24,7 +27,7 @@
 {
     NSButton *b = [[NSButton alloc] initWithFrame:f];
     [b setTitle:t]; [b setBezelStyle:NSRoundedBezelStyle]; [b setTarget:self]; [b setAction:s];
-    [[w contentView] addSubview:b];
+    [pane1 addSubview:b];
     return b;
 }
 - (NSColor *)rgb:(unsigned)c { return [NSColor colorWithCalibratedRed:((c >> 16) & 255) / 255.0 green:((c >> 8) & 255) / 255.0 blue:(c & 255) / 255.0 alpha:1]; }
@@ -32,7 +35,7 @@
 {
     NSTextField *t = [[NSTextField alloc] initWithFrame:f];
     [t setPlaceholderString:p];
-    [[w contentView] addSubview:t];
+    [pane1 addSubview:t];
     return t;
 }
 - (void)show
@@ -41,8 +44,36 @@
     /* fit the screen: use at most the visible height (minus the title bar) and scale the remote down when it is short */
     CGFloat vis = [[NSScreen mainScreen] visibleFrame].size.height - 60, ch = vis < 620 ? (vis < 360 ? 360 : vis) : 620;
     CGFloat k = (ch - 40) / REMOTE_H; if (k > 1) k = 1;
-    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1010, ch) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    ch -= 34;   /* the tab strip takes the top 34 points */
+    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1010, ch + 34) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [w setTitle:@"TiVo"]; [w setReleasedWhenClosed:NO];
+    pane1 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1010, ch)];
+    pane2 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 1010, ch)];
+    [pane2 setHidden:YES];
+    [[w contentView] addSubview:pane1]; [[w contentView] addSubview:pane2];
+    tabs = [[NSSegmentedControl alloc] initWithFrame:NSMakeRect(14, ch + 5, 330, 24)];
+    [tabs setSegmentCount:2]; [tabs setLabel:@"Remote & Recordings" forSegment:0]; [tabs setLabel:@"Account Status" forSegment:1];
+    [tabs setSelectedSegment:0]; [tabs setTarget:self]; [tabs setAction:@selector(tab:)];
+    [[w contentView] addSubview:tabs];
+    /* Account Status tab: look a TiVo's service state up on account.tivodatabase.com by its TSN */
+    NSTextField *l1 = [[NSTextField alloc] initWithFrame:NSMakeRect(40, ch - 70, 700, 22)];
+    [l1 setBezeled:NO]; [l1 setDrawsBackground:NO]; [l1 setEditable:NO]; [l1 setStringValue:@"TiVo service number (TSN), from the sticker at the back of the TiVo:"];
+    [pane2 addSubview:l1];
+    tsn = [[NSTextField alloc] initWithFrame:NSMakeRect(40, ch - 104, 300, 26)];
+    [tsn setPlaceholderString:@"TSN, e.g. 6500..."];
+    [pane2 addSubview:tsn];
+    NSButton *fb = [[NSButton alloc] initWithFrame:NSMakeRect(350, ch - 106, 100, 30)];
+    [fb setTitle:@"Find TiVos"]; [fb setBezelStyle:NSRoundedBezelStyle]; [fb setTarget:self]; [fb setAction:@selector(discover:)]; [pane2 addSubview:fb];
+    NSButton *cb = [[NSButton alloc] initWithFrame:NSMakeRect(456, ch - 106, 130, 30)];
+    [cb setTitle:@"Check Status"]; [cb setBezelStyle:NSRoundedBezelStyle]; [cb setTarget:self]; [cb setAction:@selector(checkStatus:)]; [pane2 addSubview:cb];
+    stText = [[NSTextField alloc] initWithFrame:NSMakeRect(40, ch - 200, 900, 60)];
+    [stText setBezeled:NO]; [stText setDrawsBackground:NO]; [stText setEditable:NO]; [stText setFont:[NSFont boldSystemFontOfSize:20]];
+    [stText setStringValue:@""];
+    [pane2 addSubview:stText];
+    NSTextField *l2 = [[NSTextField alloc] initWithFrame:NSMakeRect(40, ch - 300, 900, 80)];
+    [l2 setBezeled:NO]; [l2 setDrawsBackground:NO]; [l2 setEditable:NO];
+    [l2 setStringValue:@"Only the TSN is sent, to account.tivodatabase.com. Find TiVos fills it in for a TiVo on your network. A TiVo with lifetime service is the one you want; \"Never Set Up\" or an inactive state means the TiVo has no subscription."];
+    [pane2 addSubview:l2];
     ip = [self field:NSMakeRect(270, ch - 40, 200, 24) ph:@"TiVo address"];
     mak = [self field:NSMakeRect(478, ch - 40, 150, 24) ph:@"Media Access Key"];
     [self btn:@"Find TiVos" sel:@selector(discover:) frame:NSMakeRect(636, ch - 42, 100, 28)];
@@ -53,7 +84,7 @@
     [body setWantsLayer:YES];
     body.layer.backgroundColor = [self rgb:REMOTE_BODY].CGColor;
     body.layer.cornerRadius = 40;
-    [[w contentView] addSubview:body];
+    [pane1 addSubview:body];
     for (int i = 0; i < REMOTE_N; i++) {
         const remote_btn *r = &REMOTE[i];
         NSButton *b = [[NSButton alloc] initWithFrame:NSMakeRect(r->x * k, (REMOTE_H - r->y - r->h) * k, r->w * k, r->h * k)];
@@ -90,12 +121,12 @@
     }
     [tv setDataSource:self];
     [sv setDocumentView:tv];
-    [[w contentView] addSubview:sv];
+    [pane1 addSubview:sv];
     hmoBtn = [self btn:@"Share Folder to TiVo (HMO)..." sel:@selector(hmo:) frame:NSMakeRect(270, 52, 220, 28)];
     msg = [[NSTextField alloc] initWithFrame:NSMakeRect(270, 16, 726, 22)];
     [msg setBezeled:NO]; [msg setDrawsBackground:NO]; [msg setEditable:NO];
     [msg setStringValue:@"Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info."];
-    [[w contentView] addSubview:msg];
+    [pane1 addSubview:msg];
     [w center]; [w makeKeyAndOrderFront:nil];
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)t { return nitems; }
@@ -109,6 +140,27 @@
     if ([i isEqual:@"size"]) { char b[32]; tt_fmt_size(it->size, b, sizeof b); return [NSString stringWithUTF8String:b]; }
     return @(it->secs / 60);
 }
+- (void)tab:(NSSegmentedControl *)c
+{
+    [pane1 setHidden:[c selectedSegment] != 0];
+    [pane2 setHidden:[c selectedSegment] != 1];
+}
+- (void)checkStatus:(id)s
+{
+    NSString *t = [[tsn stringValue] stringByReplacingOccurrencesOfString:@" " withString:@""];
+    t = [t stringByReplacingOccurrencesOfString:@"-" withString:@""];
+    [stText setTextColor:[NSColor grayColor]]; [stText setStringValue:@"Checking..."];
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        char out[300] = "", e[300] = "";
+        int rc = tt_tivo_status([t UTF8String], out, sizeof out, e, sizeof e);
+        NSString *r = [NSString stringWithUTF8String:rc ? e : out];
+        BOOL good = !rc && ([r rangeOfString:@"Lifetime" options:NSCaseInsensitiveSearch].location != NSNotFound || [r rangeOfString:@"Good Standing" options:NSCaseInsensitiveSearch].location != NSNotFound);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self->stText setTextColor:rc ? [NSColor colorWithCalibratedRed:0.9 green:0.3 blue:0.3 alpha:1] : (good ? [NSColor colorWithCalibratedRed:0.3 green:0.8 blue:0.45 alpha:1] : [NSColor colorWithCalibratedRed:0.95 green:0.65 blue:0.2 alpha:1])];
+            [self->stText setStringValue:r];
+        });
+    });
+}
 - (void)discover:(id)s
 {
     [msg setStringValue:@"Looking for TiVos..."];
@@ -116,10 +168,12 @@
         tt_tivo t[16];
         int n = tt_tivo_discover(t, 16, 4000);
         NSString *a = n > 0 ? [NSString stringWithUTF8String:t[0].ip] : nil;
+        NSString *tsnv = (n > 0 && t[0].tsn[0]) ? [NSString stringWithUTF8String:t[0].tsn] : nil;
         NSString *d = n > 0 ? [NSString stringWithFormat:@"Found %s (%s) at %s", t[0].name, t[0].platform, t[0].ip] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!a) { [self->msg setStringValue:@"No TiVo answered; type its address from its network settings."]; return; }
             [self->ip setStringValue:a];
+            if (tsnv) [self->tsn setStringValue:tsnv];
             [self->msg setStringValue:d];
         });
     });

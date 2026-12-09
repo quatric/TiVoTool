@@ -24,6 +24,13 @@ BUSY = {"n": 1}   # the first download request answers 503, as a busy TiVo does
 def md5(x): return hashlib.md5(x.encode()).hexdigest()
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def do_POST(self):
+        """stand-in for account.tivodatabase.com: form_key=<TSN> answers <p id="type">TSN: state</p>"""
+        n = int(self.headers.get("Content-Length", "0")); body = self.rfile.read(n).decode()
+        tsn = body.split("form_key=", 1)[-1].split("&")[0]
+        open(LOG, "a").write("TSN " + tsn + "\n")
+        out = ('<html><p>Enter a TSN</p><p id="type">%s: Product Lifetime Service &amp; more</p></html>' % tsn).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
     def authed(self):
         """HTTP digest as the TiVo does it: user tivo, password = Media Access Key, realm TiVo DVR."""
         a = self.headers.get("Authorization", "")
