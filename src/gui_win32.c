@@ -14,7 +14,7 @@
 #include "tt.h"
 #include "updater.h"
 
-enum { ID_OPEN = 100, ID_EXTRACT, ID_VIEW, ID_BACKUP, ID_RESTORE, ID_SHARE, ID_INFO, ID_CANCEL, ID_SOUND, ID_DISCORD, ID_ABOUT, ID_TREE, ID_TIVO, ID_DRIVE0 = 300 };
+enum { ID_OPEN = 100, ID_EXTRACT, ID_VIEW, ID_BACKUP, ID_RESTORE, ID_SHARE, ID_INFO, ID_CANCEL, ID_SOUND, ID_DISCORD, ID_ABOUT, ID_TREE, ID_TIVO, ID_EXTRACTALL, ID_DRIVE0 = 300 };
 #define WM_PROG (WM_APP + 1)
 #define WM_DONE (WM_APP + 2)
 
@@ -283,6 +283,16 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             j.dir = n->dir; j.size = n->size; j.kind = 3;
             start_job(&j, "Extracting...");
         } break;
+        case ID_EXTRACTALL: {   /* the whole volume into a folder */
+            wchar_t d[MAX_PATH];
+            if (!g_img || !pick_folder(w, d)) break;
+            job_t j;
+            memset(&j, 0, sizeof j);
+            to8(d, j.dst, sizeof j.dst);
+            snprintf(j.path, sizeof j.path, "/");
+            j.dir = 1; j.size = 0; j.kind = 3;
+            start_job(&j, "Extracting everything...");
+        } break;
         case ID_VIEW: {
             node *n = selected();
             if (!g_img || !n || n->dir) break;
@@ -314,6 +324,22 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             break;
         }
         return 0;
+    case WM_CONTEXTMENU:   /* right-click in the image browser: Extract / Extract All */
+        if ((HWND)wp == g_tree) {
+            POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+            if (pt.x == -1 && pt.y == -1) GetCursorPos(&pt);
+            POINT cp = pt; ScreenToClient(g_tree, &cp);
+            TVHITTESTINFO hi = {cp, 0, NULL};
+            HTREEITEM hit = TreeView_HitTest(g_tree, &hi);
+            if (hit) TreeView_SelectItem(g_tree, hit);
+            HMENU pm = CreatePopupMenu();
+            AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_EXTRACT, L"Extract...");
+            AppendMenuW(pm, MF_STRING | (g_img ? 0 : MF_GRAYED), ID_EXTRACTALL, L"Extract All...");
+            TrackPopupMenu(pm, TPM_RIGHTBUTTON, pt.x, pt.y, 0, w, NULL);
+            DestroyMenu(pm);
+            return 0;
+        }
+        break;
     case WM_NOTIFY: {
         NMHDR *h = (NMHDR *)lp;
         if (h->hwndFrom == g_tree && h->code == TVN_ITEMEXPANDINGW) {
@@ -377,6 +403,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
     AppendMenuW(file, MF_STRING, ID_OPEN, L"&Open Image...");
     AppendMenuW(file, MF_STRING, ID_INFO, L"&Image Information");
     AppendMenuW(file, MF_STRING, ID_EXTRACT, L"&Extract Selected...");
+    AppendMenuW(file, MF_STRING, ID_EXTRACTALL, L"Extract &All...");
     AppendMenuW(file, MF_STRING, ID_BACKUP, L"&Back Up...");
     AppendMenuW(file, MF_STRING, ID_RESTORE, L"&Restore...");
     AppendMenuW(file, MF_STRING, ID_TIVO, L"&TiVo Remote and Recordings...");

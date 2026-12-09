@@ -17,7 +17,7 @@
 @implementation TTNode
 @end
 
-@interface TTApp : NSObject <NSApplicationDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate> {
+@interface TTApp : NSObject <NSApplicationDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate> {
     NSWindow *win;
     NSOutlineView *outline;
     NSTextField *status;
@@ -253,6 +253,32 @@ void tt_mac_tivo_show(void);
     });
 }
 
+/* Extract All: the whole volume into a folder you pick */
+- (void)extractAll:(id)s
+{
+    if (!img || !root || busy) return;
+    NSOpenPanel *op = [NSOpenPanel openPanel];
+    [op setCanChooseFiles:NO];
+    [op setCanChooseDirectories:YES];
+    [op setCanCreateDirectories:YES];
+    [op setPrompt:@"Extract All Here"];
+    if ([op runModal] != NSFileHandlingPanelOKButton) return;
+    NSString *dest = [[op URL] path];
+    TTNode *r = root;
+    [self begin:@"Extracting everything..."];
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        int rc = [self copyTree:r to:dest];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self end:rc == 0 ? @"Extracted everything." : (rc == -2 ? @"Cancelled." : @"Extraction had errors.") ok:rc == 0];
+        });
+    });
+}
+/* right-click menu: the row under the pointer becomes the selection first */
+- (void)menuNeedsUpdate:(NSMenu *)m
+{
+    NSInteger r = [outline clickedRow];
+    if (r >= 0) [outline selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)r] byExtendingSelection:NO];
+}
 - (void)viewSelected:(id)s
 {
     TTNode *n = [self selected];
@@ -448,6 +474,7 @@ static void *serve_thread(void *p)
     [fm addItemWithTitle:@"Open Image..." action:@selector(openImage:) keyEquivalent:@"o"];
     [fm addItemWithTitle:@"Image Information" action:@selector(showInfo:) keyEquivalent:@"i"];
     [fm addItemWithTitle:@"Extract Selected..." action:@selector(extract:) keyEquivalent:@"e"];
+    [fm addItemWithTitle:@"Extract All..." action:@selector(extractAll:) keyEquivalent:@""];
     [fm addItemWithTitle:@"Back Up..." action:@selector(backup:) keyEquivalent:@"b"];
     [fm addItemWithTitle:@"Restore..." action:@selector(restore:) keyEquivalent:@"r"];
     [fm addItemWithTitle:@"TiVo Remote and Recordings..." action:@selector(tivoWindow:) keyEquivalent:@"t"];
@@ -497,6 +524,14 @@ static void *serve_thread(void *p)
         [outline addTableColumn:c];
         if (i == 0) [outline setOutlineTableColumn:c];
     }
+    NSMenu *cm = [[NSMenu alloc] initWithTitle:@"Image"];
+    [cm setDelegate:self];
+    [cm addItemWithTitle:@"Extract..." action:@selector(extract:) keyEquivalent:@""];
+    [cm addItemWithTitle:@"Extract All..." action:@selector(extractAll:) keyEquivalent:@""];
+    [cm addItem:[NSMenuItem separatorItem]];
+    [cm addItemWithTitle:@"View Recording" action:@selector(viewSelected:) keyEquivalent:@""];
+    for (NSMenuItem *mi in [cm itemArray]) [mi setTarget:self];
+    [outline setMenu:cm];
     [outline setDataSource:self];
     [outline setDelegate:self];
     [outline setDoubleAction:@selector(viewSelected:)];

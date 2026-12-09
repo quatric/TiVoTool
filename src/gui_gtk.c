@@ -297,6 +297,40 @@ static void on_extract(GtkWidget *w, gpointer u)
     start_job(j, "Extracting...");
 }
 
+static void on_extract_all(GtkWidget *w, gpointer u)
+{
+    (void)w; (void)u;
+    if (!g_img) return;
+    char *to = choose("Extract everything into folder", GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "_Extract All Here");
+    if (!to) return;
+    job_t *j = g_new0(job_t, 1);
+    j->kind = 3; j->dir = 1; j->size = 0;
+    snprintf(j->path, sizeof j->path, "/");
+    snprintf(j->dst, sizeof j->dst, "%s", to);
+    g_free(to);
+    start_job(j, "Extracting everything...");
+}
+/* right-click in the image browser: select the row under the pointer, then Extract / Extract All */
+static gboolean on_view_click(GtkWidget *wd, GdkEventButton *ev, gpointer u)
+{
+    (void)u;
+    if (ev->type != GDK_BUTTON_PRESS || ev->button != 3) return FALSE;
+    GtkTreePath *tp = NULL;
+    if (gtk_tree_view_get_path_at_pos(GTK_TREE_VIEW(wd), (gint)ev->x, (gint)ev->y, &tp, NULL, NULL, NULL)) {
+        gtk_tree_selection_select_path(gtk_tree_view_get_selection(GTK_TREE_VIEW(wd)), tp);
+        gtk_tree_path_free(tp);
+    }
+    GtkWidget *m = gtk_menu_new();
+    GtkWidget *a = gtk_menu_item_new_with_label("Extract..."), *b = gtk_menu_item_new_with_label("Extract All...");
+    g_signal_connect(a, "activate", G_CALLBACK(on_extract), NULL);
+    g_signal_connect(b, "activate", G_CALLBACK(on_extract_all), NULL);
+    gtk_widget_set_sensitive(a, g_img != NULL && tp != NULL);
+    gtk_widget_set_sensitive(b, g_img != NULL);
+    gtk_menu_shell_append(GTK_MENU_SHELL(m), a); gtk_menu_shell_append(GTK_MENU_SHELL(m), b);
+    gtk_widget_show_all(m);
+    gtk_menu_popup_at_pointer(GTK_MENU(m), (GdkEvent *)ev);
+    return TRUE;
+}
 static void on_view(GtkWidget *w, gpointer u)
 {
     (void)w; (void)u;
@@ -572,7 +606,7 @@ static void on_activate(GtkApplication *app, gpointer u)
 
     GtkWidget *mb = gtk_menu_bar_new(), *fm = gtk_menu_new(), *om = gtk_menu_new(), *hm = gtk_menu_new();
     struct { GtkWidget *menu; const char *t; GCallback cb; int check; } mi[] = {
-        {fm, "Open Image...", G_CALLBACK(on_open), 0}, {fm, "Image Information", G_CALLBACK(on_info), 0}, {fm, "Extract Selected...", G_CALLBACK(on_extract), 0},
+        {fm, "Open Image...", G_CALLBACK(on_open), 0}, {fm, "Image Information", G_CALLBACK(on_info), 0}, {fm, "Extract Selected...", G_CALLBACK(on_extract), 0}, {fm, "Extract All...", G_CALLBACK(on_extract_all), 0},
         {fm, "Back Up...", G_CALLBACK(on_backup), 0}, {fm, "Restore...", G_CALLBACK(on_restore), 0}, {fm, "TiVo Remote and Recordings...", G_CALLBACK(on_tivo), 0},
         {om, "Sound Effects", G_CALLBACK(on_sound), 1}, {om, "Discord Presence", G_CALLBACK(on_discord), 1}, {hm, "About TiVoTool", G_CALLBACK(on_about), 0}};
     for (unsigned i = 0; i < sizeof mi / sizeof *mi; i++) {
@@ -610,6 +644,7 @@ static void on_activate(GtkApplication *app, gpointer u)
         gtk_tree_view_append_column(GTK_TREE_VIEW(g_view), c);
     }
     g_signal_connect(g_view, "test-expand-row", G_CALLBACK(on_expand), NULL);
+    g_signal_connect(g_view, "button-press-event", G_CALLBACK(on_view_click), NULL);
     GtkWidget *sw = gtk_scrolled_window_new(NULL, NULL);
     gtk_container_add(GTK_CONTAINER(sw), g_view);
     gtk_box_pack_start(GTK_BOX(vb), sw, TRUE, TRUE, 0);

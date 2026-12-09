@@ -79,7 +79,10 @@ if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
     cmp $N/dora.mpg $T/x.plain.mpg || fail "pulled recording decrypted differently"
     mkdir -p $N/all; $TT tivo pull 127.0.0.1:18081 all $N/all --mak 1234567890 >/dev/null 2>&1 || fail "pull all"
     [ "$(ls $N/all | wc -l)" -ge 1 ] && cmp "$(ls $N/all/*.TiVo | head -1)" $N/dora.TiVo || fail "pull all content"
-    ok "Now Playing list, recording download (single and all) and decrypt chain"
+    mkdir -p $N/ext; $TT tivo pull 127.0.0.1:18081 all $N/ext --mak 1234567890 --decrypt x >/dev/null 2>&1 || fail "extract all"
+    cmp "$(ls $N/ext/*.mpg | head -1)" $T/x.plain.mpg || fail "extract all content"
+    [ -z "$(ls $N/ext | grep -i 'TiVo')" ] || fail "extract left the encrypted file behind"
+    ok "Now Playing list, recording download (single and all), extract all and decrypt chain"
     kill $FAKEPID 2>/dev/null
     head -c 300000 /dev/zero > $N/share/a.mpg; head -c 100 /dev/zero > $N/share/sub/b.ts
     head -c 5000 /dev/urandom > $N/share/song.mp3; head -c 3000 /dev/urandom > $N/share/pic.jpg; echo x > $N/share/notes.txt

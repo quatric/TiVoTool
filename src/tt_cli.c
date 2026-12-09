@@ -403,14 +403,14 @@ static int cmd_tivo(int argc, char **argv)
             int bad = 0;
             for (int i = 0; i < n; i++) {
                 if (it[i].in_progress) continue;
-                char fn[600], nm[300];
-                snprintf(nm, sizeof nm, "%s%s%s [%s]", it[i].title, it[i].episode[0] ? " - " : "", it[i].episode, it[i].date);
-                for (char *q = nm; *q; q++) if (strchr("/\\:*?\"<>|", *q) || (unsigned char)*q < 32) *q = '_';
-                snprintf(fn, sizeof fn, "%s/%s.TiVo", pos[2], nm);
+                char fn[900], nm[300];
+                tt_np_filename(&it[i], decrypt_out ? ".mpg" : ".TiVo", nm, sizeof nm);   /* --decrypt: extract to plain .mpg */
+                snprintf(fn, sizeof fn, "%s/%s", pos[2], nm);
                 FILE *ex = fopen(fn, "rb");
                 if (ex) { fclose(ex); fprintf(stderr, "have %s\n", nm); continue; }
-                fprintf(stderr, "downloading %d/%d: %s\n", i + 1, n, nm);
-                if (tt_tivo_download(pos[0], mak, it[i].url, fn, ts, e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); remove(fn); bad++; }
+                fprintf(stderr, "%s %d/%d: %s\n", decrypt_out ? "extracting" : "downloading", i + 1, n, nm);
+                int r2 = decrypt_out ? tt_tivo_extract(pos[0], mak, it[i].url, fn, e, sizeof e) : tt_tivo_download(pos[0], mak, it[i].url, fn, ts, e, sizeof e);
+                if (r2) { fprintf(stderr, "tivotool: %s\n", e); remove(fn); bad++; }
             }
             free(it);
             return bad ? 1 : 0;

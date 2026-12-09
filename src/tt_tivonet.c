@@ -564,6 +564,23 @@ int tt_tivo_download(const char *ip, const char *mak, const char *url, const cha
     return 0;
 }
 
+int tt_tivo_extract(const char *ip, const char *mak, const char *url, const char *out_mpg, char *err, size_t el)
+{
+    char tmp[1100];
+    snprintf(tmp, sizeof tmp, "%s.TiVo.part", out_mpg);
+    if (tt_tivo_download(ip, mak, url, tmp, 0, err, el)) { remove(tmp); return -1; }
+    char *a[] = {tmp, (char *)out_mpg, "--mak", (char *)mak};
+    int rc = tt_decrypt_main(4, a);
+    remove(tmp);
+    if (rc) { remove(out_mpg); seterr(err, el, "downloaded, but decrypting failed (check the Media Access Key, or the show is copy protected)%s", ""); return -1; }
+    return 0;
+}
+void tt_np_filename(const tt_np_item *it, const char *ext, char *out, size_t n)
+{
+    snprintf(out, n, "%s%s%s [%s]%s", it->title, it->episode[0] ? " - " : "", it->episode, it->date, ext);
+    for (char *q = out; *q; q++) if (strchr("/\\:*?\"<>|", *q) || (unsigned char)*q < 32) *q = '_';
+}
+
 /* ---------------------------------------------------------------------- HMO server */
 typedef struct {
     char root[1024], name[64];

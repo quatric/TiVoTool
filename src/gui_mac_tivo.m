@@ -38,29 +38,32 @@
 - (void)show
 {
     if (w) { [w makeKeyAndOrderFront:nil]; return; }
-    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1010, 620) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    /* fit the screen: use at most the visible height (minus the title bar) and scale the remote down when it is short */
+    CGFloat vis = [[NSScreen mainScreen] visibleFrame].size.height - 60, ch = vis < 620 ? (vis < 360 ? 360 : vis) : 620;
+    CGFloat k = (ch - 40) / REMOTE_H; if (k > 1) k = 1;
+    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1010, ch) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [w setTitle:@"TiVo"]; [w setReleasedWhenClosed:NO];
-    ip = [self field:NSMakeRect(270, 580, 200, 24) ph:@"TiVo address"];
-    mak = [self field:NSMakeRect(478, 580, 150, 24) ph:@"Media Access Key"];
-    [self btn:@"Find TiVos" sel:@selector(discover:) frame:NSMakeRect(636, 578, 100, 28)];
-    [self btn:@"Now Playing" sel:@selector(nowPlaying:) frame:NSMakeRect(740, 578, 110, 28)];
-    [self btn:@"Download" sel:@selector(download:) frame:NSMakeRect(854, 578, 90, 28)];
+    ip = [self field:NSMakeRect(270, ch - 40, 200, 24) ph:@"TiVo address"];
+    mak = [self field:NSMakeRect(478, ch - 40, 150, 24) ph:@"Media Access Key"];
+    [self btn:@"Find TiVos" sel:@selector(discover:) frame:NSMakeRect(636, ch - 42, 100, 28)];
+    [self btn:@"Now Playing" sel:@selector(nowPlaying:) frame:NSMakeRect(740, ch - 42, 110, 28)];
+    [self btn:@"Download" sel:@selector(download:) frame:NSMakeRect(854, ch - 42, 90, 28)];
     /* the remote: a dark body with the buttons from remote_layout.h */
-    NSView *body = [[NSView alloc] initWithFrame:NSMakeRect(14, 20, REMOTE_W, REMOTE_H)];
+    NSView *body = [[NSView alloc] initWithFrame:NSMakeRect(14, 20, REMOTE_W * k, REMOTE_H * k)];
     [body setWantsLayer:YES];
     body.layer.backgroundColor = [self rgb:REMOTE_BODY].CGColor;
     body.layer.cornerRadius = 40;
     [[w contentView] addSubview:body];
     for (int i = 0; i < REMOTE_N; i++) {
         const remote_btn *r = &REMOTE[i];
-        NSButton *b = [[NSButton alloc] initWithFrame:NSMakeRect(r->x, REMOTE_H - r->y - r->h, r->w, r->h)];
+        NSButton *b = [[NSButton alloc] initWithFrame:NSMakeRect(r->x * k, (REMOTE_H - r->y - r->h) * k, r->w * k, r->h * k)];
         [b setBordered:NO]; [b setFocusRingType:NSFocusRingTypeNone]; [b setButtonType:NSMomentaryChangeButton]; [b setWantsLayer:YES];
         b.layer.backgroundColor = [self rgb:REMOTE_FILL[r->style]].CGColor;
         b.layer.cornerRadius = (r->style == 6 || r->style == 7) ? r->h / 2.0 : (r->style == 1 ? 12 : 8);
         NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init]; [ps setAlignment:NSCenterTextAlignment];
         NSDictionary *at = @{NSForegroundColorAttributeName: [self rgb:REMOTE_TEXT[r->style]], NSParagraphStyleAttributeName: ps,
                              NSFontAttributeName: [NSFont boldSystemFontOfSize:(r->style == 6 ? 15 : 11)]};
-        int px = (r->h >= 40 ? 28 : 20) * 2;
+        int px = (int)((r->h >= 40 ? 28 : 20) * k) * 2;
         uint8_t *rgba = remote_icon(r->key, px, REMOTE_TEXT[r->style]);
         if (rgba) {   /* icon-only button; the old label stays as the tooltip */
             CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
@@ -77,7 +80,7 @@
         [b setIdentifier:[NSString stringWithUTF8String:r->key]];
         [body addSubview:b];
     }
-    NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(270, 90, 726, 470)];
+    NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(270, 90, 726, ch - 150)];
     [sv setHasVerticalScroller:YES];
     tv = [[NSTableView alloc] initWithFrame:[sv bounds]];
     struct { NSString *i, *t; CGFloat w; } cols[] = {{@"n", @"#", 36}, {@"date", @"Recorded", 130}, {@"title", @"Title", 360}, {@"size", @"Size", 90}, {@"min", @"Min", 50}};
