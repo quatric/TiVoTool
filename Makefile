@@ -33,7 +33,7 @@ APP = $(BUILD)/TiVoTool.app
 all: app
 $(BUILD)/gui_mac.o: src/gui_mac.m src/tt.h src/updater.h | $(BUILD)
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
-$(BUILD)/gui_mac_tivo.o: src/gui_mac_tivo.m src/tt.h src/remote_layout.h | $(BUILD)
+$(BUILD)/gui_mac_tivo.o: src/gui_mac_tivo.m src/tt.h src/remote_layout.h src/remote_icons.h src/remote_icons_data.h | $(BUILD)
 	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
 $(BUILD)/updater_mac.o: src/updater_mac.m src/updater.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -76,5 +76,5 @@ clean:
 
 # Linux GUI (needs GTK 3 development files): make gtk
 gtk: $(BUILD)/TiVoTool-gtk
-$(BUILD)/TiVoTool-gtk: $(COREOBJ) src/gui_gtk.c src/remote_layout.h
+$(BUILD)/TiVoTool-gtk: $(COREOBJ) src/gui_gtk.c src/remote_layout.h src/remote_icons.h src/remote_icons_data.h
 	$(CC) $(CFLAGS) $(shell pkg-config --cflags gtk+-3.0) $(COREOBJ) src/gui_gtk.c $(LDLIBS) $(shell pkg-config --libs gtk+-3.0) -lpthread -o $@

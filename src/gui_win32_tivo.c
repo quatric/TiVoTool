@@ -10,10 +10,13 @@
 #include <string.h>
 #include "tt.h"
 #include "remote_layout.h"
+#include "remote_icons.h"
 
 enum { C_IP = 500, C_MAK, C_FIND, C_NP, C_DL, C_HMO, C_LIST, C_MSG, C_KEY0 = 600 };
 #define WM_SAY (WM_APP + 10)
 #define WM_LIST (WM_APP + 11)
+static HBITMAP g_ic[REMOTE_N]; /* premultiplied 32-bit icon bitmaps, 0 for text-only buttons */
+#define ICON_PX(i) (REMOTE[i].h >= 40 ? 28 : 20)
 static HWND g_w, g_ip, g_mak, g_list, g_msg, g_hmo;
 static tt_np_item *g_items;
 static int g_n;
@@ -146,8 +149,17 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         RoundRect(d->hDC, d->rcItem.left, d->rcItem.top, d->rcItem.right, d->rcItem.bottom, rad, rad);
         SelectObject(d->hDC, ob); SelectObject(d->hDC, op); DeleteObject(br); DeleteObject(bb);
         SetBkMode(d->hDC, TRANSPARENT); SetTextColor(d->hDC, RGB((t >> 16) & 255, (t >> 8) & 255, t & 255));
-        WCHAR wl[64]; MultiByteToWideChar(CP_UTF8, 0, REMOTE[i].label, -1, wl, 64);
-        DrawTextW(d->hDC, wl, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (g_ic[i]) {
+            int px = ICON_PX(i);
+            HDC mem = CreateCompatibleDC(d->hDC);
+            HGDIOBJ old = SelectObject(mem, g_ic[i]);
+            BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+            AlphaBlend(d->hDC, d->rcItem.left + (d->rcItem.right - d->rcItem.left - px) / 2, d->rcItem.top + (d->rcItem.bottom - d->rcItem.top - px) / 2, px, px, mem, 0, 0, px, px, bf);
+            SelectObject(mem, old); DeleteDC(mem);
+        } else {
+            WCHAR wl[64]; MultiByteToWideChar(CP_UTF8, 0, REMOTE[i].label, -1, wl, 64);
+            DrawTextW(d->hDC, wl, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
         return TRUE;
     }
     case WM_CTLCOLORSTATIC: if ((HWND)lp == GetDlgItem(w, 499)) { static HBRUSH bb; if (!bb) bb = CreateSolidBrush(RGB((REMOTE_BODY >> 16) & 255, (REMOTE_BODY >> 8) & 255, REMOTE_BODY & 255)); return (LRESULT)bb; } break;
@@ -161,25 +173,38 @@ void tt_win_tivo_show(HWND parent)
     WNDCLASSA wc = {0};
     wc.lpfnWndProc = proc; wc.hInstance = GetModuleHandle(NULL); wc.lpszClassName = "TiVoToolTivo"; wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     RegisterClassA(&wc);
-    g_w = CreateWindowA("TiVoToolTivo", "TiVo", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 1030, 700, parent, NULL, wc.hInstance, NULL);
+    g_w = CreateWindowA("TiVoToolTivo", "TiVo", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT, 1030, 660, parent, NULL, wc.hInstance, NULL);
     HINSTANCE hi = wc.hInstance;
     HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 #define MK(cls, txt, st, x, y, w_, h, id) CreateWindowA(cls, txt, WS_CHILD | WS_VISIBLE | (st), x, y, w_, h, g_w, (HMENU)(UINT_PTR)(id), hi, NULL)
     /* the remote on the left: a dark body with owner-drawn buttons from remote_layout.h */
     HWND body = MK("STATIC", "", 0, 12, 12, REMOTE_W, REMOTE_H, 499);
     (void)body;
+    for (int i = 0; i < REMOTE_N; i++) {   /* build each icon as a premultiplied top-down DIB for AlphaBlend */
+        int px = ICON_PX(i);
+        uint8_t *rgba = remote_icon(REMOTE[i].key, px, REMOTE_TEXT[REMOTE[i].style]);
+        if (!rgba) continue;
+        BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), px, -px, 1, 32, BI_RGB, 0, 0, 0, 0, 0}};
+        void *bits = NULL;
+        g_ic[i] = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if (g_ic[i] && bits) for (int q = 0; q < px * px; q++) {
+            uint8_t *o = rgba + q * 4, *dd = (uint8_t *)bits + q * 4;
+            dd[0] = (uint8_t)(o[2] * o[3] / 255); dd[1] = (uint8_t)(o[1] * o[3] / 255); dd[2] = (uint8_t)(o[0] * o[3] / 255); dd[3] = o[3];
+        }
+        free(rgba);
+    }
     for (int i = 0; i < REMOTE_N; i++) MK("BUTTON", "", BS_OWNERDRAW, 12 + REMOTE[i].x, 12 + REMOTE[i].y, REMOTE[i].w, REMOTE[i].h, C_KEY0 + i);
     g_ip = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 270, 12, 190, 24, C_IP);
     g_mak = MK("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 468, 12, 140, 24, C_MAK);
     MK("BUTTON", "Find TiVos", BS_PUSHBUTTON, 618, 10, 100, 28, C_FIND);
     MK("BUTTON", "Now Playing", BS_PUSHBUTTON, 724, 10, 110, 28, C_NP);
     MK("BUTTON", "Download", BS_PUSHBUTTON, 840, 10, 90, 28, C_DL);
-    g_list = MK(WC_LISTVIEWA, "", WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 270, 48, 740, 540, C_LIST);
+    g_list = MK(WC_LISTVIEWA, "", WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 270, 48, 740, 470, C_LIST);
     ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT);
     static const struct { const char *t; int w; } cols[] = {{"Recorded", 130}, {"Title", 400}, {"Size", 90}, {"Min", 50}};
     for (int i = 0; i < 4; i++) { LVCOLUMNA c = {0}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (char *)cols[i].t; c.cx = cols[i].w; ListView_InsertColumn(g_list, i, &c); }
-    g_hmo = MK("BUTTON", "Share Folder to TiVo (HMO)...", BS_PUSHBUTTON, 270, 600, 220, 28, C_HMO);
-    g_msg = MK("STATIC", "Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info.", 0, 270, 640, 740, 20, C_MSG);
+    g_hmo = MK("BUTTON", "Share Folder to TiVo (HMO)...", BS_PUSHBUTTON, 270, 530, 220, 28, C_HMO);
+    g_msg = MK("STATIC", "Enter the TiVo's address (or Find TiVos). The Media Access Key is in Settings > Account & System Info.", 0, 270, 570, 740, 20, C_MSG);
     for (HWND c = GetWindow(g_w, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) SendMessage(c, WM_SETFONT, (WPARAM)f, TRUE);
     ShowWindow(g_w, SW_SHOW);
 }

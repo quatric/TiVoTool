@@ -5,6 +5,7 @@
 
 #include "tt.h"
 #include "remote_layout.h"
+#include "remote_icons.h"
 
 enum { C_NAME, C_SIZE, C_PATH, C_DIR, C_LOADED, C_N };
 
@@ -488,13 +489,14 @@ static void tv_on_hmo(GtkWidget *w, gpointer u)
     }
     gtk_widget_destroy(d);
 }
+static void free_pixels(guchar *p, gpointer d) { (void)d; free(p); }
 static void on_tivo(GtkWidget *w, gpointer u)
 {
     (void)w; (void)u;
     if (tv_win) { gtk_window_present(GTK_WINDOW(tv_win)); return; }
     tv_win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(tv_win), "TiVo");
-    gtk_window_set_default_size(GTK_WINDOW(tv_win), 1030, 690);
+    gtk_window_set_default_size(GTK_WINDOW(tv_win), 1030, 640);
     g_signal_connect(tv_win, "delete-event", G_CALLBACK(gtk_widget_hide_on_delete), NULL);
     GtkWidget *vb = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6), *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_container_set_border_width(GTK_CONTAINER(vb), 8);
@@ -516,6 +518,17 @@ static void on_tivo(GtkWidget *w, gpointer u)
     g_string_free(css, TRUE);
     for (int i = 0; i < REMOTE_N; i++) {
         GtkWidget *b = gtk_button_new_with_label(REMOTE[i].label);
+        int px = REMOTE[i].h >= 40 ? 28 : 20;
+        uint8_t *rgba = remote_icon(REMOTE[i].key, px, REMOTE_TEXT[REMOTE[i].style]);
+        if (rgba) {   /* icon-only button; the label becomes the tooltip */
+            GdkPixbuf *pb = gdk_pixbuf_new_from_data(rgba, GDK_COLORSPACE_RGB, TRUE, 8, px, px, px * 4, (GdkPixbufDestroyNotify)free_pixels, NULL);
+            GtkWidget *im = gtk_image_new_from_pixbuf(pb);
+            g_object_unref(pb);
+            gtk_button_set_label(GTK_BUTTON(b), "");
+            gtk_button_set_image(GTK_BUTTON(b), im);
+            gtk_button_set_always_show_image(GTK_BUTTON(b), TRUE);
+            gtk_widget_set_tooltip_text(b, REMOTE[i].label);
+        }
         char cls[8]; snprintf(cls, sizeof cls, "rs%d", REMOTE[i].style);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), cls);
         gtk_widget_set_size_request(b, REMOTE[i].w, REMOTE[i].h);

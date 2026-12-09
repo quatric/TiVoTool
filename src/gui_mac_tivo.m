@@ -2,6 +2,7 @@
 #import <Cocoa/Cocoa.h>
 #include "tt.h"
 #include "remote_layout.h"
+#include "remote_icons.h"
 
 @interface TTTivo : NSObject <NSTableViewDataSource> {
     NSWindow *w;
@@ -37,13 +38,13 @@
 - (void)show
 {
     if (w) { [w makeKeyAndOrderFront:nil]; return; }
-    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1010, 690) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
+    w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1010, 620) styleMask:NSTitledWindowMask | NSClosableWindowMask | NSResizableWindowMask backing:NSBackingStoreBuffered defer:NO];
     [w setTitle:@"TiVo"]; [w setReleasedWhenClosed:NO];
-    ip = [self field:NSMakeRect(270, 650, 200, 24) ph:@"TiVo address"];
-    mak = [self field:NSMakeRect(478, 650, 150, 24) ph:@"Media Access Key"];
-    [self btn:@"Find TiVos" sel:@selector(discover:) frame:NSMakeRect(636, 648, 100, 28)];
-    [self btn:@"Now Playing" sel:@selector(nowPlaying:) frame:NSMakeRect(740, 648, 110, 28)];
-    [self btn:@"Download" sel:@selector(download:) frame:NSMakeRect(854, 648, 90, 28)];
+    ip = [self field:NSMakeRect(270, 580, 200, 24) ph:@"TiVo address"];
+    mak = [self field:NSMakeRect(478, 580, 150, 24) ph:@"Media Access Key"];
+    [self btn:@"Find TiVos" sel:@selector(discover:) frame:NSMakeRect(636, 578, 100, 28)];
+    [self btn:@"Now Playing" sel:@selector(nowPlaying:) frame:NSMakeRect(740, 578, 110, 28)];
+    [self btn:@"Download" sel:@selector(download:) frame:NSMakeRect(854, 578, 90, 28)];
     /* the remote: a dark body with the buttons from remote_layout.h */
     NSView *body = [[NSView alloc] initWithFrame:NSMakeRect(14, 20, REMOTE_W, REMOTE_H)];
     [body setWantsLayer:YES];
@@ -59,12 +60,24 @@
         NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init]; [ps setAlignment:NSCenterTextAlignment];
         NSDictionary *at = @{NSForegroundColorAttributeName: [self rgb:REMOTE_TEXT[r->style]], NSParagraphStyleAttributeName: ps,
                              NSFontAttributeName: [NSFont boldSystemFontOfSize:(r->style == 6 ? 15 : 11)]};
+        int px = (r->h >= 40 ? 28 : 20) * 2;
+        uint8_t *rgba = remote_icon(r->key, px, REMOTE_TEXT[r->style]);
+        if (rgba) {   /* icon-only button; the old label stays as the tooltip */
+            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+            for (int q = 0; q < px * px; q++) { uint8_t *o = rgba + q * 4; o[0] = (uint8_t)(o[0] * o[3] / 255); o[1] = (uint8_t)(o[1] * o[3] / 255); o[2] = (uint8_t)(o[2] * o[3] / 255); }
+            CGContextRef cx = CGBitmapContextCreate(rgba, px, px, 8, px * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+            CGImageRef ci = CGBitmapContextCreateImage(cx);
+            NSImage *im = [[NSImage alloc] initWithCGImage:ci size:NSMakeSize(px / 2, px / 2)];
+            CGImageRelease(ci); CGContextRelease(cx); CGColorSpaceRelease(cs); free(rgba);
+            [b setImage:im]; [b setImagePosition:NSImageOnly]; [b setImageScaling:NSImageScaleNone];
+            [b setToolTip:[NSString stringWithUTF8String:r->label]];
+        } else
         [b setAttributedTitle:[[NSAttributedString alloc] initWithString:[NSString stringWithUTF8String:r->label] attributes:at]];
         [b setTarget:self]; [b setAction:@selector(key:)];
         [b setIdentifier:[NSString stringWithUTF8String:r->key]];
         [body addSubview:b];
     }
-    NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(270, 90, 726, 540)];
+    NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSMakeRect(270, 90, 726, 470)];
     [sv setHasVerticalScroller:YES];
     tv = [[NSTableView alloc] initWithFrame:[sv bounds]];
     struct { NSString *i, *t; CGFloat w; } cols[] = {{@"n", @"#", 36}, {@"date", @"Recorded", 130}, {@"title", @"Title", 360}, {@"size", @"Size", 90}, {@"min", @"Min", 50}};
