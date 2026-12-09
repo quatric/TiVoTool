@@ -954,10 +954,11 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
 - (void)backup:(id)s
 {
     if (busy) return;
-    NSString *src = [self askPath:@"Back up a drive or image"
-                              msg:@"Enter the TiVo drive (for example /dev/rdisk4, needs permission) or an image file."
-                            field:img ? utf8(img->path) : @""];
-    if (![src length]) return;
+    NSOpenPanel *sop = [NSOpenPanel openPanel];
+    [sop setMessage:@"Choose the TiVo image to back up (a drive such as /dev/rdisk4 can be reached with Shift-Command-G on 10.5 and later)"];
+    [sop setPrompt:@"Back Up"];
+    if ([sop runModal] != NSOKButton || ![[sop filenames] count]) return;
+    NSString *src = [[sop filenames] objectAtIndex:0];
     NSSavePanel *sp = [NSSavePanel savePanel];
     NSPopUpButton *pop = [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 260, 26) pullsDown:NO] autorelease];
     [pop addItemsWithTitles:[NSArray arrayWithObjects:@"Raw image (.img)", @"Virtual hard disk (.vhd)", @"mfstools backup (.tbk, compressed)", nil]];
@@ -976,10 +977,11 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
     [op setMessage:@"Choose the image or .tbk/.bak backup to restore"];
     if ([op runModal] != NSOKButton || ![[op filenames] count]) return;
     NSString *src = [[op filenames] objectAtIndex:0];
-    NSString *dst = [self askPath:@"Restore to"
-                              msg:@"Enter the target drive (for example /dev/rdisk4) or a file to write. Everything on a drive will be overwritten."
-                            field:@""];
-    if (![dst length]) return;
+    NSSavePanel *dsp = [NSSavePanel savePanel];
+    [dsp setMessage:@"Choose the file to write. Everything in an existing drive or file you pick is overwritten."];
+    [dsp setPrompt:@"Restore"];
+    if ([dsp runModalForDirectory:nil file:@"tivo-restore.img"] != NSOKButton) return;
+    NSString *dst = [dsp filename];
     int dev = [dst hasPrefix:@"/dev/"];
     if (dev && NSRunCriticalAlertPanel(@"Erase and restore this drive?", @"All data on %@ will be overwritten.", @"Cancel", @"Erase and Restore", nil,
                                        dst) != NSAlertAlternateReturn)
