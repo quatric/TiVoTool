@@ -72,7 +72,7 @@ for arch in ppc i386; do
   O=$B/$arch
   mkdir -p "$O/zlib"
   echo "== $arch: zlib"
-  for f in $ZSRC; do $CC -O2 -w -c "$B/zlib-$ZV/$f.c" -o "$O/zlib/$f.o"; done
+  for f in $ZSRC; do $CC -O2 -w -DZ_HAVE_UNISTD_H -c "$B/zlib-$ZV/$f.c" -o "$O/zlib/$f.o"; done
   rm -f "$O/libz.a"
   $T-ar rcs "$O/libz.a" "$O"/zlib/*.o
   $T-ranlib "$O/libz.a"
