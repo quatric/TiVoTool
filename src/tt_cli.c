@@ -31,6 +31,9 @@ static const char *strcasestr(const char *h, const char *n)
 static volatile int g_stop;
 static void on_sig(int s) { (void)s; g_stop = 1; }
 
+static char g_bakerr[256];
+static tt_disk *bakdisk(tt_bak *b) { g_bakerr[0] = 0; return tt_bak_restore_disk(b, g_bakerr, sizeof g_bakerr); }
+
 static void usage(void)
 {
     fputs(
@@ -316,14 +319,14 @@ static int cmd_verify(int argc, char **argv)
     if (argc < 1) { usage(); return 2; }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
-    tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
-    char e[256] = "", msg[256] = "";
-    if (!d) { fprintf(stderr, "tivotool: no disk layout to check\n"); tt_image_close(im); return 1; }
+    tt_disk *d = im->disk ? im->disk : (im->bak ? bakdisk(im->bak) : NULL);
+    char e[256] = "", msg[1024] = "";
+    if (!d) { fprintf(stderr, "tivotool: no disk layout to check%s%s\n", g_bakerr[0] ? ": " : "", g_bakerr); tt_image_close(im); return 1; }
     tt_mfs *m = tt_mfs_open(d, e, sizeof e);
     if (!m) { fprintf(stderr, "tivotool: %s\n", e); tt_image_close(im); return 1; }
     int bad = tt_mfs_verify(m, msg, sizeof msg);
     printf("%s\n", msg);
-    if (argc > 1 && !strcmp(argv[1], "--zones")) { int b2 = tt_mfs_zone_selftest(m, msg, sizeof msg); printf("%s\n", msg); if (b2 > 0) bad = b2; }
+    if (argc > 1 && !strcmp(argv[1], "--zones")) { int b2 = tt_mfs_zone_selftest(m, msg, sizeof msg); printf("%s\n", msg); if (b2 > 0) bad = b2; b2 = tt_mfs_zone_rebuild_test(m, msg, sizeof msg); printf("%s\n", msg); if (b2 > 0) bad = b2; }
     tt_mfs_close(m);
     tt_image_close(im);
     return bad ? 1 : 0;
@@ -346,7 +349,7 @@ static int cmd_titles(int argc, char **argv)
     if (argc < 1) { usage(); return 2; }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
-    tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
+    tt_disk *d = im->disk ? im->disk : (im->bak ? bakdisk(im->bak) : NULL);
     char e[256] = "";
     tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
     if (!m) { fprintf(stderr, "tivotool: %s\n", d ? e : "no disk layout"); tt_image_close(im); return 1; }

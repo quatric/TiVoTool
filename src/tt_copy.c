@@ -497,12 +497,14 @@ int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *er
     if (isbak) {
         tt_bak *b = tt_bak_open(src, NULL, err, el);
         if (!b) return -1;
-        if (!tt_bak_disk(b)) {
-            err_(err, el, "this is a v3 (TBK3) backup: it stores MFS objects, not a disk layout; browse and extract files instead", NULL);
+        char de[256] = "";
+        tt_disk *bd = tt_bak_restore_disk(b, de, sizeof de);
+        if (!bd) {
+            err_(err, el, "cannot restore this backup onto a disk: %s", de);
             tt_bak_close(b);
             return -1;
         }
-        int rc = write_disk(tt_bak_disk(b), tt_bak_swapped(b), dst, o, err, el);
+        int rc = write_disk(bd, tt_bak_swapped(b), dst, o, err, el);
         tt_bak_close(b);
         return rc;
     }

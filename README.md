@@ -59,8 +59,7 @@ Reading and imaging are tested against synthetic disks built by `tests/mkimage.c
 and Roamio-era images should be verified against your own drives before you rely on them for recovery.
 `tivotool decrypt in.TiVo out.mpg --mak KEY` decrypts TiVoToGo downloads (program and transport streams; a port of
 tivodecode-ng). It is only tested against a synthetic program stream, so treat transport-stream output as unverified.
-Real TBK3 backups open and browse (checked against a 1.2 GB TiVo HD XL `.bak`, which uses the older 8-byte partition entries and has no inode log; both layouts are detected). Not implemented yet: restoring v3 (TBK3) backups onto a disk (a v1 TBAK backup restores and re-verifies),
-recording titles from the MFS object schema.
+Real TBK3 backups open and browse (checked against a 1.2 GB TiVo HD XL `.bak`, which uses the older 8-byte partition entries and has no inode log; both layouts are detected). v3 (TBK3) backups restore onto a disk too: `restore`, `verify` and conversion to raw/vhd/tbk rebuild the disk from the backup's own partition table. The stream stores no zone maps, slot numbers or run lists, so they are rebuilt: zone maps from the backup's zone table (the builder regenerates all 33 real zone maps I had, 32-bit and 64-bit, byte for byte from their own free space), inodes placed by the fsid hash with chain flags, and file data allocated from the zones. Checked on one real backup (a 64-bit TiVo HD XL `.bak`): the restored image verifies (volume header and all zone map checksums) and its extracted MFS tree (87,119 files) is identical to the backup's. Not done: restoring onto a different-sized drive (the layout of the backup is kept; use `mfsexpand` afterwards), little-endian 32-bit v3 backups, and anything on a physical TiVo; the 32-bit path has only the zone map check behind it.
 
 See [CREDITS.md](CREDITS.md). TiVoTool is licensed GPL-3.0-or-later (see LICENSE).
 

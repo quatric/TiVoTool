@@ -20,14 +20,46 @@
 typedef struct { uint64_t disk_off, len; tt_src *s; uint64_t soff; const uint8_t *mem; } extent;
 
 /* a disk assembled from extents; gaps read as zero */
-typedef struct { extent *e; int n, cap; uint64_t size; uint8_t *own_mem[4]; int nmem; } vdisk;
+typedef struct { extent *e; int n, cap; uint64_t size; uint8_t *own_mem[8]; int nmem; uint64_t *maxend; int sorted_n; } vdisk;
+typedef struct { extent x; int ord; } sext;
+static int cmp_ext(const void *a, const void *b)
+{
+    const sext *p = a, *q = b;
+    if (p->x.disk_off != q->x.disk_off) return p->x.disk_off < q->x.disk_off ? -1 : 1;
+    return p->ord < q->ord ? -1 : p->ord > q->ord;
+}
+/* Backups with tens of thousands of extents (v3) keep them sorted with a running maximum of the end offsets, so a read
+ * only looks at the extents that can overlap it. Small maps keep the plain scan. */
+static void vd_index(vdisk *v)
+{
+    if (v->n < 256 || v->sorted_n == v->n) return;
+    sext *t = malloc((size_t)v->n * sizeof *t);
+    if (!t) return;
+    for (int i = 0; i < v->n; i++) { t[i].x = v->e[i]; t[i].ord = i; }
+    qsort(t, (size_t)v->n, sizeof *t, cmp_ext);
+    free(v->maxend);
+    v->maxend = malloc((size_t)v->n * sizeof *v->maxend);
+    if (!v->maxend) { free(t); return; }
+    uint64_t m = 0;
+    for (int i = 0; i < v->n; i++) { v->e[i] = t[i].x; if (t[i].x.disk_off + t[i].x.len > m) m = t[i].x.disk_off + t[i].x.len; v->maxend[i] = m; }
+    free(t);
+    v->sorted_n = v->n;
+}
 static int vd_rd(tt_src *s, uint64_t off, void *buf, size_t n)
 {
     vdisk *v = s->p;
     uint8_t *b = buf;
     memset(b, 0, n);
-    for (int i = 0; i < v->n; i++) {
+    vd_index(v);
+    int i0 = 0;
+    if (v->maxend && v->sorted_n == v->n) {   /* first extent whose running end passes the start of the read */
+        int lo = 0, hi = v->n;
+        while (lo < hi) { int mid = (lo + hi) / 2; if (v->maxend[mid] > off) hi = mid; else lo = mid + 1; }
+        i0 = lo;
+    }
+    for (int i = i0; i < v->n; i++) {
         extent *x = &v->e[i];
+        if (v->maxend && v->sorted_n == v->n && x->disk_off >= off + n) break;
         if (x->disk_off + x->len <= off || x->disk_off >= off + n) continue;
         uint64_t lo = x->disk_off > off ? x->disk_off : off;
         uint64_t hi = x->disk_off + x->len < off + n ? x->disk_off + x->len : off + n;
@@ -40,7 +72,7 @@ static void vd_cl(tt_src *s)
 {
     vdisk *v = s->p;
     for (int i = 0; i < v->nmem; i++) free(v->own_mem[i]);
-    free(v->e); free(v);
+    free(v->e); free(v->maxend); free(v);
 }
 static void vd_add(vdisk *v, uint64_t doff, uint64_t len, tt_src *s, uint64_t soff, const uint8_t *mem)
 {
@@ -81,6 +113,7 @@ struct tt_bak {
     int lsb, is64;
     tt_fs *fs; tt_mfs *mfs;
     tt_src **extra; int nextra;
+    struct v3info *v3; tt_disk *vdisk3; char verr[256];
 };
 
 static uint32_t R32(const uint8_t *p, int le) { return le ? (uint32_t)p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0] : (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -88,6 +121,17 @@ static uint64_t R64(const uint8_t *p, int le) { uint64_t a = R32(p, le), b = R32
 static uint16_t R16(const uint8_t *p, int le) { return le ? p[1] << 8 | p[0] : p[0] << 8 | p[1]; }
 
 typedef struct { uint64_t sectors; int partno, devno; } bpart;
+typedef struct { uint32_t len, type, stamp, minalloc; uint64_t size; } bzone;
+/* what open_v3 learned about the layout the backup was taken from (used to rebuild the disk) */
+struct v3info {
+    uint64_t bootpos, vhpos, rawpos[64];
+    bpart parts[64], mfs[64];
+    int nparts, nmfs, nzones;
+    bzone zones[256];
+    uint64_t logsec, unksec;
+    int log_in_stream;
+    char pname[64][40], ptype[64][40];
+};
 
 static int plausible(const uint8_t *p, int le, int W)
 {
@@ -453,6 +497,24 @@ static int open_v3(tt_bak *b, const uint8_t *h, char *err, size_t el)
         if (esz == 16) { parts[i].sectors = R64(tmp, le); parts[i].partno = tmp[8]; parts[i].devno = tmp[9]; }
         else { parts[i].sectors = R32(tmp, le); parts[i].partno = tmp[4]; parts[i].devno = tmp[5]; }
     }
+    struct v3info *vi = calloc(1, sizeof *vi);
+    if (vi) {
+        vi->nparts = (int)nparts; vi->nmfs = (int)nmfs; vi->nzones = (int)nzones;
+        for (uint32_t i = 0; i < nparts; i++) vi->parts[i] = parts[i];
+        uint64_t mp = pos;
+        for (uint32_t i = 0; i < nmfs; i++, mp += esz) {
+            if (tt_read(b->L, mp, tmp, esz)) { vi->nmfs = 0; break; }
+            if (esz == 16) { vi->mfs[i].sectors = R64(tmp, le); vi->mfs[i].partno = tmp[8]; vi->mfs[i].devno = tmp[9]; }
+            else { vi->mfs[i].sectors = R32(tmp, le); vi->mfs[i].partno = tmp[4]; vi->mfs[i].devno = tmp[5]; }
+        }
+        for (uint32_t i = 0; i < nzones; i++, mp += 24) {
+            uint8_t zt[24];
+            if (tt_read(b->L, mp, zt, 24)) { vi->nzones = 0; break; }
+            vi->zones[i].len = R32(zt, le); vi->zones[i].type = R32(zt + 4, le); vi->zones[i].stamp = R32(zt + 8, le);
+            vi->zones[i].minalloc = R32(zt + 12, le); vi->zones[i].size = R32(zt + 16, le);
+        }
+        b->v3 = vi;
+    }
     pos += (uint64_t)nmfs * esz + (uint64_t)nzones * 24 + extrasize;
     /* extra info: strings like the model and release */
     char extra[512] = {0};
@@ -468,6 +530,8 @@ static int open_v3(tt_bak *b, const uint8_t *h, char *err, size_t el)
                 o += (tl + 3) & ~3u;
                 memcpy(val, x + o, dl < 159 ? dl : 159);
                 o += (dl + 3) & ~3u;
+                if (vi && !strncmp(key, "pname", 5) && atoi(key + 5) > 0 && atoi(key + 5) < 64) snprintf(vi->pname[atoi(key + 5)], 40, "%s", val);
+                if (vi && !strncmp(key, "ptype", 5) && atoi(key + 5) > 0 && atoi(key + 5) < 64) snprintf(vi->ptype[atoi(key + 5)], 40, "%s", val);
                 w += snprintf(extra + w, sizeof extra - w, "%s%s=%s", w ? ", " : "", key, val);
                 if (w >= sizeof extra - 1) break;
             }
@@ -475,8 +539,10 @@ static int open_v3(tt_bak *b, const uint8_t *h, char *err, size_t el)
         free(x);
     }
     pos = (pos + 511) & ~511ULL;
+    if (vi) vi->bootpos = pos;
     pos += 512; /* boot sector */
-    for (uint32_t i = 0; i < nparts; i++) pos += parts[i].sectors * 512;
+    for (uint32_t i = 0; i < nparts; i++) { if (vi) vi->rawpos[i] = pos; pos += parts[i].sectors * 512; }
+    if (vi) vi->vhpos = pos;
     /* volume header, then the transaction log and the unknown region it describes */
     uint8_t vh[512];
     if (tt_read(b->L, pos, vh, 512)) { snprintf(err, el, "truncated at the volume header"); return -1; }
@@ -488,7 +554,8 @@ static int open_v3(tt_bak *b, const uint8_t *h, char *err, size_t el)
         uint8_t t1[512], t2[512]; tt_inode i1, i2; int ok1 = 0, ok2 = 0;
         if (!tt_read(b->L, pos + 512 + (lognsec + unknsec) * 512, t1, 512)) { tt_inode_parse(t1, b->lsb, b->is64, &i1); ok1 = i1.fsid && i1.fsid < 100000 && (i1.type == 1 || i1.type == 2 || i1.type == 4 || i1.type == 8); }
         if (!tt_read(b->L, pos + 512, t2, 512)) { tt_inode_parse(t2, b->lsb, b->is64, &i2); ok2 = i2.fsid && i2.fsid < 100000 && (i2.type == 1 || i2.type == 2 || i2.type == 4 || i2.type == 8); }
-        if (!ok1 && ok2) lognsec = unknsec = 0;
+        if (vi) { vi->logsec = lognsec; vi->unksec = unknsec; vi->log_in_stream = 1; }
+        if (!ok1 && ok2) { if (vi) vi->log_in_stream = 0; lognsec = unknsec = 0; }
     }
     pos += 512 + lognsec * 512 + unknsec * 512;
     /* walk the inode records */
@@ -517,6 +584,269 @@ static int open_v3(tt_bak *b, const uint8_t *h, char *err, size_t el)
     size_t l = strlen(b->info);
     snprintf(b->info + l, sizeof b->info - l, "%s", extra);
     return 0;
+}
+
+/* ------------------------------------------------- v3: rebuild the disk the backup was taken from ----
+ * mfstools v3 backups store the raw partitions, the volume header, and every MFS inode record followed by the file's data.
+ * The inode records still carry their original run lists, so when the new disk keeps the original layout (same partitions,
+ * same zone positions) each file's data simply goes back to the sectors its inode names. What is missing from the stream
+ * is the zone maps, which are built here: layout from the backup's zone table, free space from the runs the inodes use. */
+static void vd_add_vol(vdisk *v, const uint64_t *voff, const uint64_t *dstart, int nm, uint64_t vsec, uint64_t nsec, tt_src *s, uint64_t soff, const uint8_t *mem)
+{
+    while (nsec) {
+        int j;
+        for (j = 0; j < nm; j++) if (vsec >= voff[j] && vsec < voff[j + 1]) break;
+        if (j == nm) return;
+        uint64_t n = voff[j + 1] - vsec;
+        if (n > nsec) n = nsec;
+        vd_add(v, (dstart[j] + (vsec - voff[j])) * 512, n * 512, s, soff, mem);
+        vsec += n; nsec -= n;
+        if (s) soff += n * 512; else if (mem) mem += n * 512;
+    }
+}
+
+
+static void wr32(uint8_t *p, uint32_t v, int le)
+{
+    if (le) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+    else { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+}
+/* MFS inode checksum: CRC-32 (no final xor) over the whole 512 byte record with the checksum word (offset 48) holding 0xdeadf00d */
+static uint32_t inode_crc(const uint8_t *r, int le)
+{
+    static uint32_t tab[256];
+    (void)le;
+    if (!tab[1]) for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; tab[i] = c; }
+    uint32_t c = 0;
+    for (int i = 0; i < 512; i++) c = tab[(c ^ r[i]) & 0xff] ^ ((c >> 8) & 0x00FFFFFF);
+    return c;
+}
+typedef struct { int pair, kind; uint64_t first, size; uint32_t minalloc; uint8_t *used; uint64_t blocks, cursor; } zrange; /* kind 1 app, 2 media */
+
+static void v3_fail(tt_bak *b, const char *msg, char *err, size_t el)
+{
+    snprintf(b->verr, sizeof b->verr, "%s", msg);
+    if (err) snprintf(err, el, "%s", msg);
+}
+
+static tt_disk *build_v3_disk(tt_bak *b, char *err, size_t el)
+{
+    struct v3info *vi = b->v3;
+    int is64 = b->is64, lsb = b->lsb;
+    if (!vi || !vi->nmfs || (vi->nmfs & 1) || vi->nzones != 3 * (vi->nmfs / 2)) { v3_fail(b, "this v3 backup has no zone table to rebuild a disk from", err, el); return NULL; }
+    if (!is64 && lsb) { v3_fail(b, "little-endian 32-bit MFS backups cannot be rebuilt yet", err, el); return NULL; }
+    int nm = vi->nmfs, npairs = nm / 2;
+    uint64_t L = vi->logsec + vi->unksec;
+
+    /* volume set: offsets of each MFS partition within the volume */
+    uint64_t voff[65] = {0}, vsz[64];
+    for (int i = 0; i < nm; i++) { vsz[i] = vi->mfs[i].sectors & ~1023ULL; voff[i + 1] = voff[i] + vsz[i]; }
+
+    /* disk: boot sector, partition map, raw partitions, then MFS partitions */
+    int slots = 9;
+    for (int i = 0; i < vi->nparts; i++) if (vi->parts[i].partno > slots) slots = vi->parts[i].partno;
+    for (int i = 0; i < nm; i++) if (vi->mfs[i].partno > slots) slots = vi->mfs[i].partno;
+    int mapsec = 63;
+    if (slots + 1 > mapsec) mapsec = slots + 1;
+    uint64_t cur = (1 + (uint64_t)mapsec + 63) & ~63ULL;
+    vdisk *v = calloc(1, sizeof *v);
+    tt_part *pad = calloc((size_t)slots + 1, sizeof *pad);
+    if (!v || !pad) { free(v); free(pad); v3_fail(b, "out of memory", err, el); return NULL; }
+    for (int n = 1; n <= slots; n++) {
+        snprintf(pad[n - 1].name, 40, "Unused"); snprintf(pad[n - 1].type, 40, "Apple_Free");
+        pad[n - 1].num = n; pad[n - 1].start = cur; pad[n - 1].sectors = 0;
+    }
+    snprintf(pad[0].name, 40, "Apple"); snprintf(pad[0].type, 40, "Apple_partition_map");
+    pad[0].start = 1; pad[0].sectors = (uint64_t)mapsec - 0;
+    pad[0].sectors = 63 > (uint64_t)mapsec ? 63 : (uint64_t)mapsec;
+    vd_add(v, 0, 512, b->L, vi->bootpos, NULL);
+    for (int i = 0; i < vi->nparts; i++) {
+        int num = vi->parts[i].partno;
+        if (num < 2 || num > slots) continue;
+        const char *ty, *nmz = part_name(num, &ty);
+        tt_part *e = &pad[num - 1];
+        snprintf(e->name, 40, "%s", vi->pname[num][0] ? vi->pname[num] : nmz);
+        snprintf(e->type, 40, "%s", vi->ptype[num][0] ? vi->ptype[num] : ty);
+        e->num = num; e->start = cur; e->sectors = vi->parts[i].sectors;
+        vd_add(v, cur * 512, vi->parts[i].sectors * 512, b->L, vi->rawpos[i], NULL);
+        cur += vi->parts[i].sectors;
+    }
+    uint64_t dstart[64];
+    for (int i = 0; i < nm; i++) {
+        int num = vi->mfs[i].partno;
+        if (num < 2 || num > slots) continue;
+        tt_part *e = &pad[num - 1];
+        snprintf(e->name, 40, "MFS %s region", (i & 1) ? "media" : "application"); snprintf(e->type, 40, "MFS");
+        e->num = num; e->start = cur; e->sectors = vi->mfs[i].sectors;
+        dstart[i] = cur;
+        cur += vi->mfs[i].sectors;
+    }
+    uint8_t *apm = calloc((size_t)mapsec, 512);
+    if (!apm) { free(v); free(pad); v3_fail(b, "out of memory", err, el); return NULL; }
+    tt_apm_build(pad, slots, (b->flags & BF_PARTLSB) != 0, apm);
+    v->own_mem[v->nmem++] = apm;
+    vd_add(v, 512, (uint64_t)mapsec * 512, NULL, 0, apm);
+
+    /* zones, three per pair: inode (type 0), media (2), application (1). Positions follow the layout mfstools writes. */
+    typedef struct { uint64_t sec, bak, first, size; uint32_t len, type, stamp, minalloc; int pair; } zl;
+    zl zs[256];
+    int nz = 0;
+    zrange rg[128];
+    int nrg = 0;
+    uint64_t inode_first[64], inode_size[64];
+    int ninz = 0;
+    for (int p = 0; p < npairs; p++) {
+        const bzone *z0 = NULL, *zm = NULL, *za = NULL;
+        for (int k = 0; k < 3; k++) {
+            const bzone *z = &vi->zones[3 * p + k];
+            if (z->type == 0) z0 = z; else if (z->type == 2) zm = z; else if (z->type == 1) za = z;
+        }
+        if (!z0 || !zm || !za || !zm->minalloc || !za->minalloc) { v3_fail(b, "unexpected zone table in this v3 backup", err, el); goto fail; }
+        uint64_t A = voff[2 * p], Asz = vsz[2 * p], M = voff[2 * p + 1];
+        uint64_t z0map = A + (p == 0 ? 1 + L : 0), z0first = z0map + z0->len;
+        uint64_t mmap = z0first + z0->size, amap = mmap + zm->len, afirst = amap + za->len;
+        uint64_t e = A + Asz - (p == 0 ? 1 : 0);
+        uint64_t b0 = e - z0->len, bm = b0 - zm->len, ba = bm - za->len;
+        if (afirst + za->size > ba || zm->size > vsz[2 * p + 1]) { v3_fail(b, "zone table does not fit the partitions", err, el); goto fail; }
+        zs[nz++] = (zl){z0map, b0, z0first, z0->size, z0->len, 0, z0->stamp, z0->minalloc, p};
+        zs[nz++] = (zl){mmap, bm, M, zm->size, zm->len, 2, zm->stamp, zm->minalloc, p};
+        zs[nz++] = (zl){amap, ba, afirst, za->size, za->len, 1, za->stamp, za->minalloc, p};
+        inode_first[ninz] = z0first; inode_size[ninz] = z0->size; ninz++;
+        rg[nrg++] = (zrange){p, 2, M, zm->size, zm->minalloc, NULL, zm->size / zm->minalloc, 0};
+        rg[nrg++] = (zrange){p, 1, afirst, za->size, za->minalloc, NULL, za->size / za->minalloc, 0};
+    }
+    for (int i = 0; i < nrg; i++) { rg[i].used = calloc(rg[i].blocks ? (size_t)rg[i].blocks : 1, 1); if (!rg[i].used) goto fail; }
+    uint64_t totslots = 0;
+    for (int i = 0; i < ninz; i++) totslots += inode_size[i] / 2;
+
+    /* volume header (and its copy at the end of the first application partition) and the log region */
+    vd_add_vol(v, voff, dstart, nm, 0, 1, b->L, vi->vhpos, NULL);
+    vd_add_vol(v, voff, dstart, nm, vsz[0] - 1, 1, b->L, vi->vhpos, NULL);
+    if (vi->log_in_stream && L) vd_add_vol(v, voff, dstart, nm, 1, L, b->L, vi->vhpos + 512, NULL);
+
+    /* check the generated layout against the volume header's own zone pointer */
+    {
+        uint8_t vh[512];
+        if (tt_read(b->L, vi->vhpos, vh, 512)) { v3_fail(b, "cannot read the volume header", err, el); goto fail; }
+        uint64_t hz = is64 ? R64(vh + 0xd0, lsb) : R32(vh + 0xc4, lsb);
+        if (hz != zs[0].sec) { v3_fail(b, "the backup uses a disk layout this restore cannot reproduce (zone map position differs)", err, el); goto fail; }
+    }
+
+    /* inodes. v3 backups keep neither the slot nor the run list, so each record gets a slot by the MFS fsid hash (with linear
+     * probing; every slot passed over is marked chained) and its data is allocated from the zones, media for streams and
+     * application space for everything else, filling each zone from its start. */
+    uint8_t *occ = calloc((size_t)totslots, 1), *chained = calloc((size_t)totslots, 1);
+    uint32_t *slotof = malloc((size_t)(b->nidx ? b->nidx : 1) * sizeof *slotof);
+    uint8_t *recs = malloc((size_t)(b->nidx ? b->nidx : 1) * 512);
+    if (!occ || !chained || !slotof || !recs || !totslots || (totslots & (totslots - 1))) {
+        free(occ); free(chained); free(slotof); free(recs);
+        v3_fail(b, "inode zone is not a power-of-two number of slots, or out of memory", err, el); goto fail;
+    }
+    v->own_mem[v->nmem++] = recs;
+    for (uint32_t i = 0; i < b->nidx; i++) {
+        uint64_t n = (uint32_t)((uint64_t)b->idx[i].fsid * 0x106d9) & (totslots - 1), tries = 0;
+        while (occ[n]) { chained[n] = 1; n = (n + 1) & (totslots - 1); if (++tries > totslots) { free(occ); free(chained); free(slotof); v3_fail(b, "inode table is full", err, el); goto fail; } }
+        occ[n] = 1; slotof[i] = (uint32_t)n;
+    }
+    for (uint32_t i = 0; i < b->nidx; i++) {
+        uint8_t *raw = recs + (size_t)i * 512;
+        uint64_t rpos = b->idx[i].off;
+        if (tt_read(b->L, rpos, raw, 512)) memset(raw, 0, 512);
+        tt_inode in;
+        tt_inode_parse(raw, lsb, is64, &in);
+        uint64_t slot = slotof[i], sl = slot * 2, vsec = 0;
+        for (int k = 0; k < ninz; k++) { if (sl < inode_size[k]) { vsec = inode_first[k] + sl; break; } sl -= inode_size[k]; }
+        uint32_t fl = in.flags | (chained[slot] ? 0x80000000u : 0);
+        wr32(raw + 16, (uint32_t)slot, lsb);
+        if (!(in.flags & (INODE_DATA | INODE_DATA2))) {
+            uint64_t datasize = in.type == 2 ? (uint64_t)((b->flags & BF_STREAMTOT) ? in.size : in.blockused) * in.blocksize : in.size;
+            uint64_t left = (datasize + 511) / 512, soff = rpos + 512;
+            size_t rsz = is64 ? 12 : 8;
+            uint32_t nr = 0, maxr = (uint32_t)((512 - 0x3c) / rsz);
+            memset(raw + 0x3c, 0, 512 - 0x3c);
+            for (int pass = 0; pass < 2 && left; pass++) {
+                int want = (in.type == 2) == (pass == 0) ? 2 : 1; /* streams: media first, then application space; others the reverse */
+                for (int g = 0; g < nrg && left; g++) {
+                    zrange *r = &rg[g];
+                    if (r->kind != want || r->cursor >= r->blocks) continue;
+                    uint64_t needb = (left + r->minalloc - 1) / r->minalloc, takeb = r->blocks - r->cursor;
+                    if (takeb > needb) takeb = needb;
+                    if (nr >= maxr) { free(occ); free(chained); free(slotof); v3_fail(b, "a file needs more runs than an inode can hold", err, el); goto fail; }
+                    uint64_t rs = r->first + r->cursor * r->minalloc, rc = takeb * r->minalloc, ncopy = rc < left ? rc : left;
+                    for (uint64_t q = r->cursor; q < r->cursor + takeb; q++) r->used[q] = 1;
+                    r->cursor += takeb;
+                    uint8_t *e = raw + 0x3c + (size_t)nr * rsz;
+                    if (is64) { wr32(e, (uint32_t)(rs >> 32), lsb); wr32(e + 4, (uint32_t)rs, lsb); wr32(e + 8, (uint32_t)rc, lsb); }
+                    else { wr32(e, (uint32_t)rs, lsb); wr32(e + 4, (uint32_t)rc, lsb); }
+                    nr++;
+                    vd_add_vol(v, voff, dstart, nm, rs, ncopy, b->L, soff, NULL);
+                    soff += ncopy * 512; left -= ncopy;
+                }
+            }
+            if (left) { free(occ); free(chained); free(slotof); v3_fail(b, "the backup holds more data than the zones in its table can hold", err, el); goto fail; }
+            wr32(raw + 56, nr, lsb);
+        }
+        wr32(raw + 52, fl, lsb);
+        wr32(raw + 48, 0xdeadf00du, lsb);
+        wr32(raw + 48, inode_crc(raw, lsb), lsb);
+        vd_add_vol(v, voff, dstart, nm, vsec, 1, NULL, 0, raw);
+    }
+    free(occ); free(chained); free(slotof);
+
+    /* zone maps and their backups */
+    {
+        size_t total = 0;
+        for (int i = 0; i < nz; i++) total += (size_t)zs[i].len * 512;
+        uint8_t *arena = calloc(1, total ? total : 1);
+        if (!arena) goto fail;
+        v->own_mem[v->nmem++] = arena;
+        uint32_t base = 0x5f1d0aa8u;
+        size_t off = 0;
+        for (int i = 0; i < nz; i++) {
+            zl *z = &zs[i];
+            const uint8_t *used = NULL;
+            for (int g = 0; g < nrg; g++) if (rg[g].pair == z->pair && rg[g].kind == (int)z->type && z->type) used = rg[g].used;
+            const zl *nx = i + 1 < nz ? &zs[i + 1] : NULL;
+            uint8_t *buf = arena + off;
+            if (tt_zone_build(buf, (int)z->len, is64, lsb, z->sec, z->bak, z->first, z->size, z->minalloc, z->type, z->stamp, base, used,
+                              nx ? nx->sec : 0, nx ? nx->bak : 0, nx ? nx->len : 0, nx ? nx->size : 0, nx ? nx->minalloc : 0)) { v3_fail(b, "a zone map does not fit its table entry", err, el); goto fail; }
+            vd_add_vol(v, voff, dstart, nm, z->sec, z->len, NULL, 0, buf);
+            vd_add_vol(v, voff, dstart, nm, z->bak, z->len, NULL, 0, buf);
+            base += z->len * 512 + 520;
+            off += (size_t)z->len * 512;
+        }
+    }
+    for (int i = 0; i < nrg; i++) free(rg[i].used);
+    {
+        tt_src *ds = calloc(1, sizeof *ds);
+        tt_disk *d = calloc(1, sizeof *d);
+        tt_part *tp = calloc((size_t)slots, sizeof *tp);
+        if (!ds || !d || !tp) { free(ds); free(d); free(tp); goto fail2; }
+        memcpy(tp, pad, (size_t)slots * sizeof *tp);
+        free(pad);
+        ds->p = v; ds->rd = vd_rd; ds->cl = vd_cl; ds->size = (int64_t)(cur * 512);
+        snprintf(ds->desc, sizeof ds->desc, "backup(%s)", b->path);
+        d->src = ds; d->lsb = (b->flags & BF_PARTLSB) != 0; d->parts = tp; d->nparts = slots; d->sectors = cur;
+        d->swab = !(b->flags & BF_NOBSWAP);
+        snprintf(d->fmt, sizeof d->fmt, "tbk-v3");
+        return d;
+    }
+fail:
+    for (int i = 0; i < nrg; i++) free(rg[i].used);
+fail2:
+    free(pad);
+    vd_cl(&(tt_src){.p = v});
+    if (!b->verr[0]) v3_fail(b, "could not rebuild the disk from this v3 backup", err, el);
+    return NULL;
+}
+
+tt_disk *tt_bak_restore_disk(tt_bak *b, char *err, size_t el)
+{
+    if (b->disk) return b->disk;
+    if (b->ver != 3) { snprintf(err, el, "no disk layout in this backup"); return NULL; }
+    if (!b->vdisk3 && !b->verr[0]) b->vdisk3 = build_v3_disk(b, err, el);
+    if (!b->vdisk3 && b->verr[0] && err) snprintf(err, el, "%s", b->verr);
+    return b->vdisk3;
 }
 
 tt_bak *tt_bak_open(const char *path, const char *cache, char *err, size_t el)
@@ -567,6 +897,8 @@ void tt_bak_close(tt_bak *b)
     if (b->fs) { free(b->fs); }
     tt_mfs_close(b->mfs);
     if (b->disk) { b->disk->src->cl(b->disk->src); free(b->disk->src); free(b->disk->parts); free(b->disk); }
+    if (b->vdisk3) { b->vdisk3->src->cl(b->vdisk3->src); free(b->vdisk3->src); free(b->vdisk3->parts); free(b->vdisk3); }
+    free(b->v3);
     free(b->idx);
     for (int i = 0; i < b->nextra; i++) tt_close(b->extra[i]);
     free(b->extra);

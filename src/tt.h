@@ -149,6 +149,12 @@ int tt_apm_add(tt_disk *d, const char *name, const char *type, uint64_t start, u
 int tt_mfs_expand_apply(tt_disk *d, int dry, char *msg, size_t n);
 int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n);
 int tt_mfs_replace(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el); /* edit a file in place (must fit its allocation) */
+int tt_mfs_zone_rebuild_test(tt_mfs *m, char *msg, size_t n); /* decode free space, rebuild each zone map, compare */
+int tt_zone_map_bytes(uint64_t blocks, int is64);
+/* Build a whole zone map (used: one flag per block, NULL = all free); chain fields point at the next map (0 when last). */
+int tt_zone_build(uint8_t *buf, int zsectors, int is64, int le, uint64_t sector, uint64_t backup, uint64_t first, uint64_t size,
+                  uint32_t minalloc, uint32_t type, uint32_t logstamp, uint32_t fsmem_base, const uint8_t *used,
+                  uint64_t nsec, uint64_t nbak, uint32_t nlen, uint64_t nsize, uint32_t nmin);
 int tt_mfs_verify(tt_mfs *m, char *msg, size_t n); /* >0: bad checksums, <0: unsupported */
 int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, int dry, char *err, size_t el);
 
@@ -162,6 +168,7 @@ void tt_bak_close(tt_bak *b);
 int tt_bak_version(tt_bak *b); /* 1 or 3 */
 void tt_bak_info(tt_bak *b, char *out, size_t n);
 tt_disk *tt_bak_disk(tt_bak *b);  /* v1: reconstructed virtual disk; v3: NULL */
+tt_disk *tt_bak_restore_disk(tt_bak *b, char *err, size_t el); /* the disk a backup was taken from: v1/live as tt_bak_disk, v3 rebuilt on demand (original layout) */
 tt_fs *tt_bak_mfs_fs(tt_bak *b);  /* explorable MFS (v1 via disk, v3 via inode index) */
 int tt_bak_extract_raw(tt_bak *b, const char *outpath, void (*prog)(void *, uint64_t, uint64_t), void *ud, char *err, size_t el);
 

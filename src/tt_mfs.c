@@ -888,6 +888,150 @@ static int new_zone_map64(uint8_t *buf, int zsectors, uint64_t sector, uint64_t 
     return zsectors;
 }
 
+/* ---- free space pyramid ----
+ * Each level L of a zone map holds one bit per 2^L blocks. A bit is set when that whole chunk is free and its buddy chunk is not
+ * (or does not exist); a chunk whose buddy is free too is represented one level up. Bits are numbered MSB first inside each word. */
+static uint8_t *zone_levels(uint8_t *buf, int is64, int le, uint32_t *order_out)
+{
+    uint32_t order = g32(buf + (is64 ? 104 : 68), le);
+    *order_out = order;
+    return buf + (is64 ? ZH64_SIZE : ZH32_SIZE) + 4 * order;
+}
+
+/* Rewrite the pyramid from per-block used flags (NULL: all free). Returns the number of free blocks. */
+static uint64_t zone_set_pyramid(uint8_t *buf, int is64, int le, uint64_t blocks, const uint8_t *used)
+{
+    uint32_t order;
+    uint8_t *cur = zone_levels(buf, is64, le, &order);
+    uint8_t *fl = malloc(blocks ? (size_t)blocks : 1);
+    uint64_t freeb = 0;
+    if (!fl) return 0;
+    for (uint64_t i = 0; i < blocks; i++) { fl[i] = !(used && used[i]); freeb += fl[i]; }
+    uint64_t n = blocks;
+    for (uint32_t L = 0; L < order; L++) {
+        uint32_t nbits = g32(cur, le), nints = g32(cur + 12, le), cnt = 0;
+        memset(cur + 16, 0, (size_t)nints * 4);
+        for (uint64_t i = 0; i < n && i < nbits; i++) {
+            if (!fl[i]) continue;
+            if ((i ^ 1) < n && fl[i ^ 1]) continue; /* merged into the next level */
+            uint8_t *w = cur + 16 + 4 * (i / 32);
+            p32(w, g32(w, le) | 1u << (31 - i % 32), le);
+            cnt++;
+        }
+        p32(cur + 4, cnt, le); p32(cur + 8, 0, le);
+        for (uint64_t i = 0; i < n / 2; i++) fl[i] = fl[2 * i] && fl[2 * i + 1];
+        n /= 2;
+        cur += 16 + (size_t)((nbits + 57) / 32) * 4;
+    }
+    free(fl);
+    return freeb;
+}
+
+/* Inverse: which blocks are used according to the pyramid. */
+static void zone_get_used(const uint8_t *buf, int is64, int le, uint64_t blocks, uint8_t *used)
+{
+    uint32_t order;
+    const uint8_t *cur = zone_levels((uint8_t *)buf, is64, le, &order);
+    memset(used, 1, (size_t)blocks);
+    for (uint32_t L = 0; L < order; L++) {
+        uint32_t nbits = g32(cur, le);
+        for (uint64_t i = 0; i < nbits; i++) {
+            if (!(g32(cur + 16 + 4 * (i / 32), le) & 1u << (31 - i % 32))) continue;
+            for (uint64_t b = i << L; b < (i + 1) << L && b < blocks; b++) used[b] = 0;
+        }
+        cur += 16 + (size_t)((nbits + 57) / 32) * 4;
+    }
+}
+
+int tt_zone_map_bytes(uint64_t blocks, int is64) { return zone_map_bytes(blocks, is64); }
+
+/* A complete zone map for the backup restore path: layout, chain to the next zone map, and free space from `used`. */
+int tt_zone_build(uint8_t *buf, int zsectors, int is64, int le, uint64_t sector, uint64_t backup, uint64_t first, uint64_t size,
+                  uint32_t minalloc, uint32_t type, uint32_t logstamp, uint32_t fsmem_base, const uint8_t *used,
+                  uint64_t nsec, uint64_t nbak, uint32_t nlen, uint64_t nsize, uint32_t nmin)
+{
+    {   /* the map must hold the header, the pointer table and every level of the pyramid */
+        uint64_t blocks = size / minalloc;
+        int order = 0;
+        while ((1ULL << order) < blocks) order++;
+        order++;
+        size_t need = (is64 ? ZH64_SIZE : ZH32_SIZE) + 4 * (size_t)order;
+        for (int o = order; o--;) need += 16 + (size_t)((((1ULL << o) + 57) / 32) * 4);
+        if ((size_t)zsectors * 512 < need) return -1;
+    }
+    if (is64) new_zone_map64(buf, zsectors, sector, backup, first, size, minalloc, type, logstamp, fsmem_base, le);
+    else new_zone_map(buf, zsectors, (uint32_t)sector, (uint32_t)backup, (uint32_t)first, (uint32_t)size, minalloc, type, logstamp, fsmem_base, le);
+    uint64_t freeb = zone_set_pyramid(buf, is64, le, size / minalloc, used);
+    if (is64) {
+        p64(buf + 64, freeb * minalloc, le);
+        p64(buf + 16, nsec, le); p64(buf + 24, nbak, le); p64(buf + 32, nsize, le); p32(buf + 72, nlen, le); p32(buf + 84, nmin, le);
+        crc_set(buf, (size_t)zsectors * 512, 96, le);
+    } else {
+        p32(buf + 60, (uint32_t)(freeb * minalloc), le);
+        p32(buf + 12, (uint32_t)nsec, le); p32(buf + 16, (uint32_t)nbak, le); p32(buf + 20, nlen, le); p32(buf + 24, (uint32_t)nsize, le); p32(buf + 28, nmin, le);
+        crc_set(buf, (size_t)zsectors * 512, 40, le);
+    }
+    return 0;
+}
+
+/* Self-test on a real volume: decode every zone map's free space, rebuild the map from it and compare byte for byte
+ * (apart from the per-level search hints, which are run-time state). Returns the number of maps that differ. */
+int tt_mfs_zone_rebuild_test(tt_mfs *m, char *msg, size_t n)
+{
+    int is64 = m->is64, le = m->lsb;
+    if (!is64 && le) { snprintf(msg, n, "not for little-endian 32-bit volumes"); return -1; }
+    uint64_t sec, len;
+    if (is64) { sec = g64(m->hdr + 0xd0, le); len = g64(m->hdr + 0xe0, le); }
+    else { sec = g32(m->hdr + 0xc4, 0); len = g32(m->hdr + 0xcc, 0); }
+    int idx = 0, bad = 0;
+    while (sec && len && len < 4096 && idx < 256) {
+        size_t zb = (size_t)len * 512;
+        uint8_t *z = malloc(zb), *r = malloc(zb);
+        if (vol_read(m, sec, z, (size_t)len)) { free(z); free(r); break; }
+        uint64_t bak, first, size, nsec, nbak, nsize;
+        uint32_t minalloc, type, stamp, nlen, nmin;
+        if (is64) {
+            bak = g64(z + 8, le); nsec = g64(z + 16, le); nbak = g64(z + 24, le); nsize = g64(z + 32, le); first = g64(z + 40, le); size = g64(z + 56, le);
+            nlen = g32(z + 72, le); minalloc = g32(z + 80, le); nmin = g32(z + 84, le); stamp = g32(z + 88, le); type = g32(z + 92, le);
+        } else {
+            bak = g32(z + 4, 0); nsec = g32(z + 12, 0); nbak = g32(z + 16, 0); nlen = g32(z + 20, 0); nsize = g32(z + 24, 0); nmin = g32(z + 28, 0);
+            type = g32(z + 32, 0); stamp = g32(z + 36, 0); first = g32(z + 44, 0); size = g32(z + 52, 0); minalloc = g32(z + 56, 0);
+        }
+        uint64_t blocks = minalloc ? size / minalloc : 0;
+        uint8_t *used = malloc(blocks ? (size_t)blocks : 1);
+        zone_get_used(z, is64, le, blocks, used);
+        uint32_t order, ro;
+        uint8_t *lv = zone_levels(z, is64, le, &order);
+        size_t zh = is64 ? ZH64_SIZE : ZH32_SIZE;
+        uint32_t base = g32(z + zh, le) - (uint32_t)(zh + order * 4);
+        int same = 0;
+        if (!tt_zone_build(r, (int)len, is64, le, sec, bak, first, size, minalloc, type, stamp, base, used, nsec, nbak, nlen, nsize, nmin)) {
+            uint8_t *rl = zone_levels(r, is64, le, &ro);
+            size_t off = 0;
+            for (uint32_t L = 0; L < order; L++) { /* copy the hints over, then compare */
+                uint32_t nbits = g32(lv + off, le), nints = g32(lv + off + 12, le), words = (nbits + 57) / 32;
+                memcpy(rl + off + 8, lv + off + 8, 4);
+                if (words > nints) memcpy(rl + off + 16 + (size_t)nints * 4, lv + off + 16 + (size_t)nints * 4, (size_t)(words - nints) * 4); /* guard filler */
+                off += 16 + (size_t)words * 4;
+            }
+            size_t used_bytes = (size_t)(lv - z) + off;
+            if (used_bytes < zb) memcpy(r + used_bytes, z + used_bytes, zb - used_bytes); /* filler after the last level */
+            crc_set(r, zb, is64 ? 96 : 40, le);
+            same = !memcmp(z, r, zb);
+        }
+        if (!same) {
+            size_t k = 0;
+            while (k < zb && z[k] == r[k]) k++;
+            bad++; snprintf(msg, n, "zone map %d (type %u) does not rebuild identically (first difference at byte %zu: %02x vs %02x)", idx, type, k, k < zb ? z[k] : 0, k < zb ? r[k] : 0);
+            { size_t e = snprintf(msg + strlen(msg), n - strlen(msg), " real:"); for (size_t q = k > 8 ? k - 8 : 0; q < k + 24 && q < zb && e + 4 < n; q++) snprintf(msg + strlen(msg), n - strlen(msg), " %02x", z[q]); snprintf(msg + strlen(msg), n - strlen(msg), " mine:"); for (size_t q = k > 8 ? k - 8 : 0; q < k + 24 && q < zb; q++) snprintf(msg + strlen(msg), n - strlen(msg), " %02x", r[q]); }
+        }
+        free(used); free(z); free(r);
+        sec = nsec; len = nlen; idx++;
+    }
+    if (!bad) snprintf(msg, n, "%d zone maps rebuild byte for byte from their free space", idx);
+    return bad;
+}
+
 int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, int dry, char *err, size_t el)
 {
     if (!minalloc) minalloc = 0x800;
