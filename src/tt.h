@@ -151,6 +151,9 @@ int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n);
 int tt_mfs_replace(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el); /* edit a file in place (must fit its allocation) */
 int tt_mfs_zone_rebuild_test(tt_mfs *m, char *msg, size_t n); /* decode free space, rebuild each zone map, compare */
 int tt_zone_map_bytes(uint64_t blocks, int is64);
+int tt_mfs_header(tt_mfs *m, uint8_t out[512]);                              /* the volume header sector */
+int tt_mfs_vol_read(tt_mfs *m, uint64_t sec, void *buf, size_t nsec);       /* volume-relative sectors */
+int tt_mfs_zone_table(tt_mfs *m, int i, uint32_t *len, uint32_t *type, uint32_t *stamp, uint32_t *minalloc, uint64_t *size);
 /* Build a whole zone map (used: one flag per block, NULL = all free); chain fields point at the next map (0 when last). */
 int tt_zone_build(uint8_t *buf, int zsectors, int is64, int le, uint64_t sector, uint64_t backup, uint64_t first, uint64_t size,
                   uint32_t minalloc, uint32_t type, uint32_t logstamp, uint32_t fsmem_base, const uint8_t *used,
@@ -200,7 +203,7 @@ int tt_os_versions(tt_image *im, tt_osver *out, int max);
 int tt_image_bootparams(tt_image *im, char *out, size_t n);
 
 /* ------------------------------------------------------------ imaging */
-typedef enum { TT_OUT_RAW, TT_OUT_VHD, TT_OUT_BAK, TT_OUT_TBK, TT_OUT_LIVE } tt_outfmt;
+typedef enum { TT_OUT_RAW, TT_OUT_VHD, TT_OUT_BAK, TT_OUT_TBK, TT_OUT_LIVE, TT_OUT_TBK3 } tt_outfmt;
 typedef struct {
     tt_outfmt fmt;
     int swab_out;        /* write byte-swapped output: 1 yes, 0 no, -1 follow the source */

@@ -138,6 +138,7 @@ static int mfs_blocks(tt_disk *d, ivl *out, uint64_t *total, int *is64, int *lsb
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static void put64(uint8_t *p, uint64_t v) { put32(p, (uint32_t)v); put32(p + 4, (uint32_t)(v >> 32)); }
+static uint32_t g32le(const uint8_t *p, int le) { return le ? (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24) : (uint32_t)((uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]); }
 
 typedef struct { z_stream z; tt_src *o; uint64_t pos; uint8_t *ob; int err; } zsink;
 static int zs_write(zsink *s, const void *data, size_t n, int flush)
@@ -247,6 +248,182 @@ static int write_bak(tt_disk *d, tt_src *out, int swabbed, const tt_copy_opts *o
     return rc ? -1 : 0;
 }
 
+
+/* ------------------------------------------------- mfstools v3 backup (TBK3) ----
+ * Layout read by open_v3 in tt_bak.c: 512 byte head (the rest of the header block, the partition and MFS pair tables, the zone table and
+ * the extra info strings follow in the stream), then the boot sector, the raw partitions, the volume header, the transaction log and
+ * the (zeroed) unknown region, then every MFS inode as its 512 byte record (slot and runs stripped) followed by its data. The stream
+ * after the first 512 bytes is one zlib stream when compressed. Checked by reading it back and restoring it; not by mfsrestore. */
+typedef struct { zsink z; int comp; tt_src *o; uint64_t pos; } s3;
+static int s3_write(s3 *s, const void *data, size_t n)
+{
+    if (s->comp) return zs_write(&s->z, data, n, Z_NO_FLUSH);
+    if (tt_write(s->o, s->pos, data, n)) return -1;
+    s->pos += n;
+    return 0;
+}
+static uint32_t crc_inode(const uint8_t *r)
+{
+    static uint32_t tab[256];
+    if (!tab[1]) for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; tab[i] = c; }
+    uint32_t c = 0;
+    for (int i = 0; i < 512; i++) c = tab[(c ^ r[i]) & 0xff] ^ ((c >> 8) & 0x00FFFFFF);
+    return c;
+}
+static void w32m(uint8_t *p, uint32_t v, int le)
+{
+    if (le) put32(p, v);
+    else { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+}
+typedef struct { s3 *s; tt_mfs *m; int lsb, is64, rc; uint64_t done, want; const tt_copy_opts *o; uint8_t *buf; uint32_t count, cap, *ids; int pass; } w3;
+static int cmp_u32(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+static int w3_inode(const tt_inode *in, void *ud)
+{
+    w3 *w = ud;
+    if (w->rc) return 1;
+    if (w->pass == 0) {
+        if (w->count == w->cap) { w->cap = w->cap ? w->cap * 2 : 4096; w->ids = realloc(w->ids, w->cap * sizeof *w->ids); if (!w->ids) { w->rc = -1; return 1; } }
+        w->ids[w->count++] = in->fsid;
+        return 0;
+    }
+    uint8_t rec[512];
+    memcpy(rec, in->raw, 512);
+    int embedded = (in->flags & (0x40000000u | 0x2u)) != 0;
+    uint64_t datasize = 0;
+    if (!embedded) datasize = in->type == 2 ? (uint64_t)in->blockused * in->blocksize : in->size;
+    w32m(rec + 16, 0xFFFFFFFFu, w->lsb);
+    w32m(rec + 52, in->flags & ~0x80000000u, w->lsb);
+    if (!embedded) { w32m(rec + 56, 0, w->lsb); memset(rec + 0x3c, 0, 512 - 0x3c); }
+    w32m(rec + 48, 0xdeadf00du, w->lsb);
+    w32m(rec + 48, crc_inode(rec), w->lsb);
+    if (s3_write(w->s, rec, 512)) { w->rc = -1; return 1; }
+    uint64_t have = embedded ? 0 : tt_inode_bytes(in), off = 0, padded = (datasize + 511) & ~511ULL;
+    while (off < padded) {
+        size_t n = padded - off < CHUNK ? (size_t)(padded - off) : CHUNK;
+        memset(w->buf, 0, n);
+        if (off < have && off < datasize) {
+            size_t rn = n; if (off + rn > have) rn = (size_t)(have - off); if (off + rn > datasize) rn = (size_t)(datasize - off);
+            if (tt_mfs_read(w->m, in, off, w->buf, rn) < 0) { w->rc = -1; return 1; }
+        }
+        if (s3_write(w->s, w->buf, n)) { w->rc = -1; return 1; }
+        off += n; w->done += n;
+        if (w->o->progress) w->o->progress(w->o->ud, w->done, w->want);
+        if (w->o->cancel && *w->o->cancel) { w->rc = -2; return 1; }
+    }
+    return 0;
+}
+
+static int write_bak3(tt_disk *d, tt_src *out, int swabbed, const tt_copy_opts *o, char *err, size_t el)
+{
+    tt_mfs *m = tt_mfs_open(d, err, el);
+    if (!m) { if (!err[0]) err_(err, el, "no MFS volume to back up", NULL); return -1; }
+    int is64 = tt_mfs_is64(m), lsb = tt_mfs_lsb(m), rc = 0;
+    if (tt_mfs_partial(m)) { err_(err, el, "the image lacks some MFS partitions of its volume set", NULL); tt_mfs_close(m); return -1; }
+    const tt_part *raw[64]; int nraw = 0;
+    for (int i = 0; i < d->nparts; i++) {
+        const char *k = tt_part_kind(&d->parts[i]);
+        if ((!strcmp(k, "ext") || !strcmp(k, "boot")) && nraw < 64) raw[nraw++] = &d->parts[i];
+    }
+    int nmfs = tt_mfs_nvols(m), nz = tt_mfs_nzones(m);
+    uint8_t vh[512];
+    tt_mfs_header(m, vh);
+    uint64_t lognsec, unknsec;
+    if (is64) { unknsec = g32le(vh + 0xf8, lsb); lognsec = g32le(vh + 0xfc, lsb); }
+    else { lognsec = g32le(vh + 0xb0, lsb); unknsec = g32le(vh + 0xbc, lsb); }
+    /* extra info: partition names and types, which the restore puts back into the partition map */
+    uint8_t *ex = calloc(1, 64 * 2 * 160);
+    size_t exn = 0; uint32_t nextra = 0;
+    for (int i = 0; i < d->nparts; i++) {
+        const tt_part *p = &d->parts[i];
+        if (!p->sectors || p->num <= 0 || p->num >= 64) continue;
+        for (int t = 0; t < 2; t++) {
+            char key[24], val[48];
+            snprintf(key, sizeof key, "%s%d", t ? "ptype" : "pname", p->num);
+            snprintf(val, sizeof val, "%s", t ? p->type : p->name);
+            size_t kl = strlen(key), vl = strlen(val);
+            ex[exn] = (uint8_t)kl; ex[exn + 2] = (uint8_t)vl; ex[exn + 3] = (uint8_t)(vl >> 8);
+            memcpy(ex + exn + 4, key, kl); exn += 4 + ((kl + 3) & ~3u);
+            memcpy(ex + exn, val, vl); exn += (vl + 3) & ~3u;
+            nextra++;
+        }
+    }
+    w3 w = {0};
+    w.m = m; w.lsb = lsb; w.is64 = is64; w.o = o; w.pass = 0;
+    tt_mfs_foreach_inode(m, w3_inode, &w);
+    if (w.rc) { err_(err, el, "out of memory", NULL); tt_mfs_close(m); return -1; }
+    qsort(w.ids, w.count, sizeof *w.ids, cmp_u32);   /* fsid order: the reader indexes by fsid, so a compressed backup is read front to back */
+    uint32_t ninodes = w.count;
+    uint64_t hsz = 64 + (uint64_t)(nraw + nmfs) * 16 + (uint64_t)nz * 24 + exn, hpad = (hsz + 511) & ~511ULL;
+    uint8_t *H = calloc(1, (size_t)hpad);
+    int level = o->level > 0 ? o->level : 6;
+    uint32_t flags = (level ? 1u : 0u) | ((uint32_t)level << 12) | (lsb ? 2u : 0u) | (is64 ? 0x200u : 0u) | (swabbed ? 0u : 0x80u) | (d->lsb ? 0x10000u : 0u);
+    memcpy(H, "3KBT", 4); put32(H + 4, flags);
+    H[8] = 64; H[10] = (uint8_t)nraw; H[12] = (uint8_t)nz; H[14] = (uint8_t)nmfs;
+    put32(H + 16, ninodes);
+    put32(H + 56, nextra); put32(H + 60, (uint32_t)exn);
+    uint8_t *q = H + 64;
+    uint64_t sectors = 1;
+    for (int i = 0; i < nraw; i++, q += 16) { put64(q, raw[i]->sectors); q[8] = (uint8_t)raw[i]->num; sectors += raw[i]->sectors; }
+    for (int i = 0; i < nmfs; i++, q += 16) { int pn; uint64_t st, sc; tt_mfs_vol_info(m, i, &pn, &st, &sc); put64(q, sc); q[8] = (uint8_t)pn; }
+    for (int i = 0; i < nz; i++, q += 24) {
+        uint32_t zl, zt, zst, zm; uint64_t zsz;
+        if (tt_mfs_zone_table(m, i, &zl, &zt, &zst, &zm, &zsz)) { rc = -1; break; }
+        put32(q, zl); put32(q + 4, zt); put32(q + 8, zst); put32(q + 12, zm); put32(q + 16, (uint32_t)zsz);
+    }
+    memcpy(q, ex, exn);
+    free(ex);
+    sectors += 1 + lognsec + unknsec;
+    put64(H + 24, sectors);
+    if (rc) { err_(err, el, "cannot read the MFS zone maps", NULL); free(H); tt_mfs_close(m); return -1; }
+    /* the first 512 bytes of the file are raw; the rest is the (compressed) stream */
+    s3 s; memset(&s, 0, sizeof s);
+    s.o = out; s.pos = 512; s.comp = (flags & 1) != 0;
+    if (tt_write(out, 0, H, 512)) { err_(err, el, "cannot write backup header", NULL); free(H); tt_mfs_close(m); return -1; }
+    if (s.comp) {
+        s.z.z.zalloc = NULL; s.z.o = out; s.z.pos = 512; s.z.ob = malloc(CHUNK);
+        if (deflateInit(&s.z.z, level) != Z_OK) { free(s.z.ob); free(H); tt_mfs_close(m); return -1; }
+    }
+    uint8_t *buf = malloc(CHUNK);
+    if (hpad > 512) rc = s3_write(&s, H + 512, (size_t)(hpad - 512));
+    free(H);
+    uint64_t total = 1;
+    for (int i = 0; i < nraw; i++) total += raw[i]->sectors;
+    w.buf = buf; w.s = &s; w.want = total * 512;
+    if (!rc) rc = tt_read(d->src, 0, buf, 512) || s3_write(&s, buf, 512);
+    for (int i = 0; i < nraw && !rc; i++) {
+        for (uint64_t x = 0; x < raw[i]->sectors && !rc; x += CHUNK / 512) {
+            uint64_t n = raw[i]->sectors - x < CHUNK / 512 ? raw[i]->sectors - x : CHUNK / 512;
+            rc = tt_part_read(d, raw[i], x, buf, (size_t)n) || s3_write(&s, buf, (size_t)n * 512);
+            w.done += n * 512;
+            if (o->progress) o->progress(o->ud, w.done, w.want);
+            if (o->cancel && *o->cancel) { rc = -2; break; }
+        }
+    }
+    if (!rc) rc = s3_write(&s, vh, 512);
+    for (uint64_t x = 0; x < lognsec && !rc; x += CHUNK / 512) {    /* the log lives in volume sectors 1.. of the first partition */
+        uint64_t n = lognsec - x < CHUNK / 512 ? lognsec - x : CHUNK / 512;
+        rc = tt_mfs_vol_read(m, 1 + x, buf, (size_t)n) || s3_write(&s, buf, (size_t)n * 512);
+    }
+    memset(buf, 0, CHUNK);
+    for (uint64_t x = 0; x < unknsec && !rc; x += CHUNK / 512) {
+        uint64_t n = unknsec - x < CHUNK / 512 ? unknsec - x : CHUNK / 512;
+        rc = s3_write(&s, buf, (size_t)n * 512);
+    }
+    w.want = w.done + 512ULL * 1024;
+    w.pass = 1;
+    for (uint32_t i = 0; i < w.count && !rc; i++) {
+        tt_inode in;
+        if (tt_mfs_inode(m, w.ids[i], &in)) { rc = -1; break; }
+        w3_inode(&in, &w);
+        rc = w.rc;
+    }
+    if (s.comp) { if (!rc) rc = zs_write(&s.z, "", 0, Z_FINISH); deflateEnd(&s.z.z); free(s.z.ob); }
+    free(buf); free(w.ids);
+    tt_mfs_close(m);
+    if (rc == -2) err_(err, el, "cancelled", NULL);
+    else if (rc) err_(err, el, "v3 backup failed while reading or writing", NULL);
+    return rc ? -1 : 0;
+}
 
 /* ------------------------------------------------- MFS Live (WinMFS / DvrBARS "MFSLIVEV002") ----
  * Written to the layout read by open_live in tt_bak.c (worked out from 13 real backups): 0xC4 header, the boot sector,
@@ -434,13 +611,20 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
 {
     tt_outfmt fmt = o->fmt;
     if (ends_with(dst, ".vhd")) fmt = TT_OUT_VHD;
-    else if (fmt != TT_OUT_LIVE && (ends_with(dst, ".tbk") || ends_with(dst, ".bak"))) fmt = TT_OUT_TBK;
+    else if (fmt != TT_OUT_LIVE && fmt != TT_OUT_TBK3 && (ends_with(dst, ".tbk") || ends_with(dst, ".bak"))) fmt = TT_OUT_TBK;
     int swab = o->swab_out < 0 ? src_swabbed : o->swab_out;
     uint64_t total = d->sectors * 512;
     if (fmt == TT_OUT_LIVE) {
         tt_src *out = tt_src_create(dst, -1);
         if (!out) { err_(err, el, "cannot create %s", dst); return -1; }
         int rc = write_live(d, out, swab, o, err, el);
+        tt_close(out);
+        return rc;
+    }
+    if (fmt == TT_OUT_TBK3) {
+        tt_src *out = tt_src_create(dst, -1);
+        if (!out) { err_(err, el, "cannot create %s", dst); return -1; }
+        int rc = write_bak3(d, out, src_swabbed, o, err, el);
         tt_close(out);
         return rc;
     }

@@ -308,6 +308,13 @@ static int zr_run(zr *z, uint64_t from, uint64_t end_out, unsigned char *dst)
 static int zr_rd(tt_src *s, uint64_t off, void *buf, size_t n)
 {
     zr *z = s->p;
+    /* the part of the request that the last inflate step already produced is still in the history window */
+    if (z->live && (uint64_t)z->hlen <= z->cur_out && off >= z->cur_out - (uint64_t)z->hlen && off < z->cur_out) {
+        size_t k = (size_t)(z->cur_out - off) < n ? (size_t)(z->cur_out - off) : n;
+        memcpy(buf, z->hist + (off - (z->cur_out - (uint64_t)z->hlen)), k);
+        buf = (unsigned char *)buf + k; off += k; n -= k;
+        if (!n) return 0;
+    }
     uint64_t want = off + n;
     /* choose a start: continue the live stream if it is behind us and no better point exists */
     const zpt *best = NULL;

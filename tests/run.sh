@@ -141,6 +141,17 @@ if [ -n "$TT_REAL_LIVE" ]; then
     cmp -s $T/rl_a.img $T/rl_b.img || fail "live backup round trip differs"
     ok "real backup: restore(original) == restore(our MFS Live backup)"
 fi
+# TBK3 (mfstools v3) backup: write one from the synthetic disk and read it back. The synthetic disk does not use mfstools' zone layout, so
+# restoring it is only checked on a real image: TT_REAL_TBK3=/path/to/hd.img backs it up as TBK3, restores that and verifies the result
+$TT backup $T/plain.img $T/v3.tbk -f tbk3 >/dev/null 2>&1 || fail "backup to tbk3"
+[ "$($TT cat $T/v3.tbk /MFS/hello.txt)" = "hello from tivotool" ] || fail "tbk3 read back"
+ok "TBK3 backup written and read back"
+if [ -n "$TT_REAL_TBK3" ]; then
+    $TT backup "$TT_REAL_TBK3" $T/rv3.tbk -f tbk3 >/dev/null 2>&1 || fail "real image to tbk3"
+    $TT restore $T/rv3.tbk $T/rv3.img --yes >/dev/null 2>&1 || fail "restore of real tbk3"
+    $TT verify $T/rv3.img --zones >/dev/null 2>&1 || fail "restored real tbk3 does not verify"
+    ok "real image: TBK3 backup restores and verifies"
+fi
 # TiVo OS version: a disk without SwSystem records and root partitions says so; TT_REAL_OSVER="path/to/a.tbk expected-version" checks a real one
 $TT osver $T/plain.img 2>&1 | grep -q "no TiVo software version found" || fail "osver on a disk without a TiVo OS"
 ok "osver reports a disk without a TiVo OS"

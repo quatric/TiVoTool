@@ -693,6 +693,35 @@ int tt_mfs_zone_info(tt_mfs *m, int i, int *type, uint64_t *first, uint64_t *siz
     return 0;
 }
 uint64_t tt_mfs_total_sectors(tt_mfs *m) { return m->total; }
+int tt_mfs_header(tt_mfs *m, uint8_t out[512]) { memcpy(out, m->hdr, 512); return 0; }
+int tt_mfs_vol_read(tt_mfs *m, uint64_t sec, void *buf, size_t nsec) { return vol_read(m, sec, buf, nsec); }
+/* the i-th zone map's own fields, as the v3 backup zone table keeps them */
+int tt_mfs_zone_table(tt_mfs *m, int i, uint32_t *len, uint32_t *type, uint32_t *stamp, uint32_t *minalloc, uint64_t *size)
+{
+    int le = m->lsb, is64 = m->is64;
+    uint64_t sec, bak, l;
+    if (is64) { sec = g64(m->hdr + 0xd0, le); bak = g64(m->hdr + 0xd8, le); l = g64(m->hdr + 0xe0, le); }
+    else { sec = g32(m->hdr + 0xc4, le); bak = g32(m->hdr + 0xc8, le); l = g32(m->hdr + 0xcc, le); }
+    for (int k = 0; sec && l && l < 4096 && k < 256; k++) {
+        uint8_t *z = malloc((size_t)l * 512);
+        if (!z) return -1;
+        if (vol_read(m, sec, z, (size_t)l) && (!bak || bak == 0xdeadbeef || vol_read(m, bak, z, (size_t)l))) { free(z); return -1; }
+        uint64_t nsec, nbak, nlen;
+        if (is64) { nsec = g64(z + 16, le); nbak = g64(z + 24, le); nlen = g32(z + 72, le); }
+        else { nsec = g32(z + 12, le); nbak = g32(z + 16, le); nlen = g32(z + 20, le); }
+        if (k == i) {
+            *len = (uint32_t)l;
+            if (is64) { *type = g32(z + 92, le); *stamp = g32(z + 88, le); *minalloc = g32(z + 80, le); *size = g64(z + 56, le); }
+            else { *type = g32(z + 32, le); *stamp = g32(z + 36, le); *minalloc = g32(z + 56, le); *size = g32(z + 52, le); }
+            free(z);
+            return 0;
+        }
+        free(z);
+        sec = nsec; bak = nbak; l = nlen;
+        if (bak == 0xdeadbeef) break;
+    }
+    return -1;
+}
 int tt_mfs_nvols(tt_mfs *m) { return m->nvols; }
 int tt_mfs_vol_info(tt_mfs *m, int i, int *partno, uint64_t *start, uint64_t *sectors)
 {
