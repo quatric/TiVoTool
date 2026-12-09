@@ -1,5 +1,6 @@
 /* mfstools backups (.tbk/.bak): TBAK (v1) and TBK3 (v3), compressed or not, either byte order. */
 #include "tt.h"
+#include <ctype.h>
 #include "tt_apm.h"
 #include "tt_os.h"
 
@@ -423,11 +424,36 @@ static int open_v3(tt_bak *b, const uint8_t *h, char *err, size_t el)
     uint64_t pos = (hs + 7) & ~7ULL;
     bpart parts[64];
     uint8_t tmp[24];
-    for (uint32_t i = 0; i < nparts; i++, pos += 16) {
-        if (tt_read(b->L, pos, tmp, 16)) { snprintf(err, el, "truncated header"); return -1; }
-        parts[i].sectors = R64(tmp, le); parts[i].partno = tmp[8]; parts[i].devno = tmp[9];
+    /* partition and MFS pair entries are 16 bytes (u64 sectors, partno, devno) in current mfstools and 8 bytes (u32 sectors,
+     * partno, devno) in the older v3 writer. The extra info block starts with {key length, value length, key} so check
+     * which entry size lands on something that looks like it. */
+    unsigned esz = 16;
+    if (nextra && extrasize >= 8) {
+        for (unsigned t = 0; t < 2; t++) {
+            unsigned sz = t ? 8 : 16;
+            uint64_t at = pos + (uint64_t)(nparts + nmfs) * sz + (uint64_t)nzones * 24;
+            uint8_t *e = malloc(extrasize); int ok = 0;
+            if (e && !tt_read(b->L, at, e, extrasize)) {   /* walk all entries: they must tile the block and have sane keys */
+                size_t o = 0; ok = 1;
+                for (uint32_t k = 0; k < nextra && ok; k++) {
+                    if (o + 4 > extrasize) { ok = 0; break; }
+                    unsigned tl = e[o], dl = R16(e + o + 2, le);
+                    if (!tl || tl > 63 || e[o + 1]) { ok = 0; break; }
+                    for (unsigned q = 0; q < tl && o + 4 + q < extrasize; q++) if (!isalnum(e[o + 4 + q]) && e[o + 4 + q] != '_') { ok = 0; break; }
+                    o += 4 + ((tl + 3) & ~3u) + ((dl + 3) & ~3u);
+                }
+                if (ok && (o > extrasize || extrasize - o > 8)) ok = 0;
+            }
+            free(e);
+            if (ok) { esz = sz; break; }
+        }
     }
-    pos += (uint64_t)nmfs * 16 + (uint64_t)nzones * 24 + extrasize;
+    for (uint32_t i = 0; i < nparts; i++, pos += esz) {
+        if (tt_read(b->L, pos, tmp, esz)) { snprintf(err, el, "truncated header"); return -1; }
+        if (esz == 16) { parts[i].sectors = R64(tmp, le); parts[i].partno = tmp[8]; parts[i].devno = tmp[9]; }
+        else { parts[i].sectors = R32(tmp, le); parts[i].partno = tmp[4]; parts[i].devno = tmp[5]; }
+    }
+    pos += (uint64_t)nmfs * esz + (uint64_t)nzones * 24 + extrasize;
     /* extra info: strings like the model and release */
     char extra[512] = {0};
     if (nextra && extrasize) {
@@ -457,6 +483,13 @@ static int open_v3(tt_bak *b, const uint8_t *h, char *err, size_t el)
     uint64_t lognsec, unknsec;
     if (b->is64) { unknsec = R32(vh + 0xf8, b->lsb); lognsec = R32(vh + 0xfc, b->lsb); }
     else { lognsec = R32(vh + 0xb0, b->lsb); unknsec = R32(vh + 0xbc, b->lsb); }
+    {   /* the log and unknown region are absent from older v3 backups: if the sector after the log is not an inode record but the
+         * one right after the volume header is, use that */
+        uint8_t t1[512], t2[512]; tt_inode i1, i2; int ok1 = 0, ok2 = 0;
+        if (!tt_read(b->L, pos + 512 + (lognsec + unknsec) * 512, t1, 512)) { tt_inode_parse(t1, b->lsb, b->is64, &i1); ok1 = i1.fsid && i1.fsid < 100000 && (i1.type == 1 || i1.type == 2 || i1.type == 4 || i1.type == 8); }
+        if (!tt_read(b->L, pos + 512, t2, 512)) { tt_inode_parse(t2, b->lsb, b->is64, &i2); ok2 = i2.fsid && i2.fsid < 100000 && (i2.type == 1 || i2.type == 2 || i2.type == 4 || i2.type == 8); }
+        if (!ok1 && ok2) lognsec = unknsec = 0;
+    }
     pos += 512 + lognsec * 512 + unknsec * 512;
     /* walk the inode records */
     b->idx = malloc((size_t)(ninodes ? ninodes : 1) * sizeof *b->idx);
