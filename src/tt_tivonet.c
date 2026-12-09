@@ -1,11 +1,13 @@
 /* Talking to a TiVo over the network: discovery (mDNS), remote control (network remote on 31339 and MindRPC on 1413),
  * Now Playing and downloads (TiVoConnect over HTTPS with the Media Access Key), and an HMO server that shows a folder of
  * MPEG files in the TiVo's My Shows. Protocols follow pyTivo, tivohmo, kmttg and the arantius MindRPC notes (see CREDITS). */
+#define _FILE_OFFSET_BITS 64
 #include "tt.h"
 #include "tt_os.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -159,6 +161,7 @@ int tt_tivo_discover(tt_tivo *out, int max, int ms)
             char nm[256]; size_t nx;
             if (dn_name(b, (size_t)r, off, nm, sizeof nm, &nx)) break;
             off = nx;
+            if (off + 10 > (size_t)r) break;
             unsigned type = b[off] << 8 | b[off + 1], rl = b[off + 8] << 8 | b[off + 9];
             size_t rd = off + 10;
             if (rd + rl > (size_t)r) break;
@@ -232,6 +235,8 @@ static int legacy_cmd(sock_t s, const char *line, char *reply, size_t rn)
 {
     char buf[200];
     int l = snprintf(buf, sizeof buf, "%s\r", line);
+    if (l < 0) return -1;
+    if ((size_t)l >= sizeof buf) l = (int)sizeof buf - 1;
     if (send(s, buf, l, 0) != l) return -1;
     int r = (int)recv(s, reply, (int)rn - 1, 0);
     if (r > 0) { reply[r] = 0; return 0; }
@@ -318,6 +323,7 @@ static int rpc_read(rpcconn *c, char *out, size_t on, int timeout_s)
         c->buf[c->have] = 0;
         int hl = 0, bl = 0, sl = 0;
         if (c->have > 8 && sscanf(c->buf, "MRPC/2 %d %d%n", &hl, &bl, &sl) == 2) {
+            if (hl < 0 || bl < 0) return -1;
             char *nl = strstr(c->buf, "\r\n");
             if (nl) {
                 size_t total = (size_t)(nl - c->buf) + 2 + (size_t)hl + (size_t)bl;
@@ -645,6 +651,13 @@ static THREAD_RET beacon_thread(void *a)
     return 0;
 }
 
+#ifdef _WIN32
+#define FSEEK64 _fseeki64   /* long is 32-bit on Windows: shared videos are often over 2 GB */
+#define FTELL64 _ftelli64
+#else
+#define FSEEK64(f, o, w) fseeko((f), (off_t)(o), (w))
+#define FTELL64(f) ((long long)ftello(f))
+#endif
 static int h_send(sock_t s, const void *b, size_t n)
 {
     const char *p = b;
@@ -773,6 +786,17 @@ static int list_dir(const char *path, int mask, hent **out, int *n)
     return 0;
 }
 
+/* snprintf that reports what was actually stored, so a truncated item can never push the write offset past the buffer */
+static size_t xadd(char *dst, size_t room, const char *fmt, ...)
+{
+    if (room < 2) return 0;
+    va_list ap; va_start(ap, fmt);
+    int r = vsnprintf(dst, room, fmt, ap);
+    va_end(ap);
+    if (r < 0) return 0;
+    return (size_t)r >= room ? room - 1 : (size_t)r;
+}
+
 static void hmo_container(hmo *h, sock_t c, const char *container, const char *q, const char *hostport)
 {
     char rel[1024] = "", tmp[64];
@@ -791,8 +815,9 @@ static void hmo_container(hmo *h, sock_t c, const char *container, const char *q
     int end = start + count > n ? n : start + count;
     size_t cap = 4096 + (size_t)(end - start) * 1800;
     char *x = malloc(cap); size_t o = 0;
+    if (!x) { free(ents); h_send(c, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 76); return; }
     char title[300]; xml_esc(rel[0] ? rel : h->name, title, sizeof title);
-    o += (size_t)snprintf(x + o, cap - o,
+    o += xadd(x + o, cap - o,
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TiVoContainer><Details><Title>%s</Title><ContentType>x-tivo-container/folder</ContentType>"
         "<SourceFormat>x-tivo-container/folder</SourceFormat><TotalItems>%d</TotalItems></Details><ItemStart>%d</ItemStart><ItemCount>%d</ItemCount>\n", title, n, start, end - start);
     for (int i = start; i < end; i++) {
@@ -803,23 +828,23 @@ static void hmo_container(hmo *h, sock_t c, const char *container, const char *q
         if (!ents[i].dir) { char *d = strrchr(base, '.'); if (d) *d = 0; }
         xml_esc(base, nm, sizeof nm);
         if (ents[i].dir) {
-            o += (size_t)snprintf(x + o, cap - o,
+            o += xadd(x + o, cap - o,
                 "<Item><Details><Title>%s</Title><ContentType>x-tivo-container/folder</ContentType><SourceFormat>x-tivo-container/folder</SourceFormat></Details>"
                 "<Links><Content><Url>/TiVoConnect?Command=QueryContainer&amp;Container=/%s</Url><ContentType>x-tivo-container/folder</ContentType></Content></Links></Item>\n", nm, enc);
         } else {
             snprintf(t, sizeof t, "%lx", (unsigned long)ents[i].mtime);
             int mi = media_idx(ents[i].name); const char *mime = MEDIA[mi].mime;
             const char *src = MEDIA[mi].kind == 1 ? "video/mpeg" : mime;
-            o += (size_t)snprintf(x + o, cap - o,
+            o += xadd(x + o, cap - o,
                 "<Item><Details><Title>%s</Title><ContentType>%s</ContentType><SourceFormat>%s</SourceFormat><SourceSize>%llu</SourceSize>"
                 "<CaptureDate>0x%s</CaptureDate></Details><Links><Content><ContentType>%s</ContentType><Url>http://%s/files/%s</Url></Content></Links></Item>\n",
                 nm, mime, src, (unsigned long long)ents[i].size, t, mime, hostport, enc);
         }
     }
     if (!rel[0] && strstr(q, "hme"))
-        o += (size_t)snprintf(x + o, cap - o, "<Item><Details><ContentType>application/x-hme</ContentType><SourceFormat>x-container/folder</SourceFormat><Title>TiVoTool Player</Title></Details>"
+        o += xadd(x + o, cap - o, "<Item><Details><ContentType>application/x-hme</ContentType><SourceFormat>x-container/folder</SourceFormat><Title>TiVoTool Player</Title></Details>"
                                               "<Links><Content><ContentType>application/x-hme</ContentType><Url>/hme/player</Url></Content></Links></Item>\n");
-    o += (size_t)snprintf(x + o, cap - o, "</TiVoContainer>");
+    o += xadd(x + o, cap - o, "</TiVoContainer>");
     char hd[256];
     int hl = snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", o);
     h_send(c, hd, (size_t)hl); h_send(c, x, o);
@@ -834,21 +859,22 @@ static void hmo_file(hmo *h, sock_t c, const char *rel, const char *range)
     FILE *f = fopen(full, "rb");
     int mi = media_idx(rel);
     if (!f || mi < 0) { if (f) fclose(f); h_send(c, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 64); return; }
-    fseek(f, 0, SEEK_END);
-    long long size = ftell(f), from = 0, to = size - 1;
-    if (size < 0) { fclose(f); h_send(c, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 75); return; }
+    FSEEK64(f, 0, SEEK_END);
+    long long size = FTELL64(f), from = 0, to = size - 1;
+    if (size < 0) { fclose(f); h_send(c, "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 76); return; }
     if (range && !strncmp(range, "bytes=", 6)) {
         from = atoll(range + 6);
         const char *d = strchr(range, '-');
         if (d && d[1]) to = atoll(d + 1);
         if (from < 0 || from >= size) { fclose(f); h_send(c, "HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 76); return; }
         if (to >= size) to = size - 1;
+        if (to < from) { fclose(f); h_send(c, "HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", 76); return; }
     }
     char hd[400];
     int hl = range ? snprintf(hd, sizeof hd, "HTTP/1.1 206 Partial Content\r\nContent-Type: %s\r\nContent-Range: bytes %lld-%lld/%lld\r\nContent-Length: %lld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", MEDIA[mi].mime, from, to, size, to - from + 1)
                    : snprintf(hd, sizeof hd, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", MEDIA[mi].mime, size);
     h_send(c, hd, (size_t)hl);
-    fseek(f, (long)from, SEEK_SET);
+    FSEEK64(f, from, SEEK_SET);
     char *buf = malloc(1 << 20);
     if (!buf) { fclose(f); return; }
     long long left = to - from + 1;

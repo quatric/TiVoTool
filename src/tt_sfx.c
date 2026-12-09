@@ -98,6 +98,22 @@ static unsigned char *make_wav(int tv, size_t *outlen)
     return w;
 }
 
+#ifndef _WIN32
+/* mkdir -p without a shell, so a quote in $HOME cannot break (or inject into) the command */
+static int mkdir_p(const char *path)
+{
+    char t[800];
+    snprintf(t, sizeof t, "%s", path);
+    for (char *p = t + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        if (mkdir(t, 0755) && access(t, F_OK)) return -1;
+        *p = '/';
+    }
+    return mkdir(t, 0755) && access(t, F_OK) ? -1 : 0;
+}
+#endif
+
 void tt_sfx(int id)
 {
     if (!g_sfx || id < 0 || id >= TT_SFX_COUNT) return;
@@ -113,9 +129,7 @@ void tt_sfx(int id)
     char dir[700], path[800];
     if (base) snprintf(dir, sizeof dir, "%s/sfx", base);
     else snprintf(dir, sizeof dir, "%s/.tivotool/sfx", getenv("HOME") ? getenv("HOME") : ".");
-    char mk[760];
-    snprintf(mk, sizeof mk, "mkdir -p '%s'", dir);
-    if (system(mk)) { free(w); return; }
+    if (mkdir_p(dir)) { free(w); return; }
     snprintf(path, sizeof path, "%s/%d.wav", dir, id);
     if (access(path, R_OK)) {
         FILE *f = fopen(path, "wb");
