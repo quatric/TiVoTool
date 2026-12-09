@@ -24,6 +24,13 @@ ifeq ($(FUSE),1)
 endif
 
 CORE = tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet
+ifeq ($(UNAME_S),Darwin)
+  CORE   += tt_http_mac
+  CFLAGS += -DTT_NATIVE_HTTP
+  LDLIBS += -framework Foundation -framework Security
+$(BUILD)/tt_http_mac.o: src/tt_http_mac.m src/tt.h | $(BUILD)
+	$(CC) $(CFLAGS) -fobjc-arc -c $< -o $@
+endif
 COREOBJ = $(CORE:%=$(BUILD)/%.o)
 
 all: $(BUILD)/tivotool

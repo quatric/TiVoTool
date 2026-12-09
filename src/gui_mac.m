@@ -207,9 +207,32 @@ void tt_mac_tivo_show(void);
     return cancel ? -2 : rc;
 }
 
+/* A recording stored as a .TiVo container (MAK-encrypted) starts with "TiVo"; ask once per extraction before copying one out */
+static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip them */
+- (BOOL)isEncryptedRecording:(NSString *)path
+{
+    uint8_t h[4];
+    return img->root->read(img->root, [path UTF8String], 0, h, 4) == 4 && !memcmp(h, "TiVo", 4);
+}
+- (BOOL)confirmEncrypted
+{
+    if (!g_enc_answer) {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            NSAlert *a = [[NSAlert alloc] init];
+            [a setMessageText:@"The recording is encrypted, are you sure you want to extract it?"];
+            [a addButtonWithTitle:@"Extract"];
+            [a addButtonWithTitle:@"Skip"];
+            g_enc_answer = [a runModal] == NSAlertFirstButtonReturn ? 1 : -1;
+        });
+    }
+    return g_enc_answer > 0;
+}
 - (int)copyTree:(TTNode *)n to:(NSString *)dest
 {
-    if (!n->isDir) return [self copyOut:n->path to:dest size:n->size];
+    if (!n->isDir) {
+        if ([self isEncryptedRecording:n->path] && ![self confirmEncrypted]) return 0;
+        return [self copyOut:n->path to:dest size:n->size];
+    }
     [[NSFileManager defaultManager] createDirectoryAtPath:dest withIntermediateDirectories:YES attributes:nil error:nil];
     tt_dirent *d;
     int cnt;
@@ -244,6 +267,7 @@ void tt_mac_tivo_show(void);
     [op setPrompt:@"Extract Here"];
     if ([op runModal] != NSFileHandlingPanelOKButton) return;
     NSString *dest = [[[op URL] path] stringByAppendingPathComponent:n->name];
+    g_enc_answer = 0;
     [self begin:[NSString stringWithFormat:@"Extracting %@...", n->name]];
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         int rc = [self copyTree:n to:dest];
@@ -265,6 +289,7 @@ void tt_mac_tivo_show(void);
     if ([op runModal] != NSFileHandlingPanelOKButton) return;
     NSString *dest = [[op URL] path];
     TTNode *r = root;
+    g_enc_answer = 0;
     [self begin:@"Extracting everything..."];
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         int rc = [self copyTree:r to:dest];

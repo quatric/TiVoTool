@@ -451,6 +451,10 @@ int tt_tivo_rpc(const char *ip, const char *mak, const char *cert, const char *t
 }
 
 /* ----------------------------------------------------------------- Now Playing and downloads */
+#ifdef TT_NATIVE_HTTP
+int tt_http_native(const char *url, const char *user, const char *pass, const char *post_key, const char *post_val,
+                   const char *outfile, int fail_http, int total_secs, char **body, size_t *len);
+#endif
 static char *run_capture(const char *cmd, size_t *len)
 {
     FILE *p = POPEN(cmd, "r");
@@ -516,8 +520,13 @@ int tt_tivo_nowplaying(const char *ip, const char *mak, tt_np_item **out, int *n
         char qa[460]; { char up[420]; snprintf(up, sizeof up, "tivo:%s", mak); shq(up, qa, sizeof qa); }
         (void)qm;
         snprintf(cmd, sizeof cmd, "curl -ksS -m 40 --digest -u %s %s", qa, qu);
-        size_t len;
-        char *xml = run_capture(cmd, &len);
+        size_t len = 0;
+        char *xml = NULL;
+#ifdef TT_NATIVE_HTTP
+        { char up[420]; snprintf(up, sizeof up, "%s", mak); if (tt_http_native(url, "tivo", up, NULL, NULL, NULL, 0, 40, &xml, &len)) xml = NULL; }
+#else
+        xml = run_capture(cmd, &len);
+#endif
         if (!xml || !strstr(xml, "<TiVoContainer")) {
             seterr(err, el, "no Now Playing list from %s (check the address, the Media Access Key and that curl is installed)", ip);
             free(xml); free(v); return -1;
@@ -566,7 +575,17 @@ int tt_tivo_download(const char *ip, const char *mak, const char *url, const cha
     shq(full, qu, sizeof qu); shq(out, qo, sizeof qo); shq(tmpjar, qj, sizeof qj);
     snprintf(up, sizeof up, "tivo:%s", mak); shq(up, qa, sizeof qa);
     snprintf(cmd, sizeof cmd, "curl -ksSfL --retry 4 --retry-delay 2 --digest -u %s -c %s -b %s --progress-bar -o %s %s", qa, qj, qj, qo, qu);
-    int r = system(cmd);
+    int r;
+#ifdef TT_NATIVE_HTTP
+    r = -1;
+    for (int attempt = 0; attempt < 5 && r; attempt++) {
+        if (attempt) sleep(2);
+        r = tt_http_native(full, "tivo", mak, NULL, NULL, out, 1, 0, NULL, NULL);
+    }
+    (void)cmd;
+#else
+    r = system(cmd);
+#endif
     remove(tmpjar);
     if (r) { seterr(err, el, "download failed (the TiVo may refuse copy-protected shows or be busy)%s", ""); return -1; }
     return 0;
@@ -598,8 +617,13 @@ int tt_tivo_status(const char *tsn, char *out, size_t on, char *err, size_t el)
     char cmd[400], qu[300];
     shq(url ? url : "https://account.tivodatabase.com/", qu, sizeof qu);
     snprintf(cmd, sizeof cmd, "curl -sS -m 25 -L --data-urlencode form_key=%s %s", tsn, qu);
-    size_t len;
-    char *html = run_capture(cmd, &len);
+    size_t len = 0;
+    char *html = NULL;
+#ifdef TT_NATIVE_HTTP
+    if (tt_http_native(url ? url : "https://account.tivodatabase.com/", NULL, NULL, "form_key", tsn, NULL, 0, 25, &html, &len)) html = NULL;
+#else
+    html = run_capture(cmd, &len);
+#endif
     if (!html || !len) { free(html); seterr(err, el, "no answer from account.tivodatabase.com (check the internet connection and that curl is installed)%s", ""); return -1; }
     char *p = strstr(html, "id=\"type\"");
     char *gt = p ? strchr(p, '>') : NULL, *end = gt ? strstr(gt, "</p>") : NULL;
