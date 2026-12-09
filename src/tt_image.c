@@ -26,6 +26,7 @@ static int mr_readdir(tt_fs *f, const char *path, tt_dirent **out, int *n)
     while (*p == '/') p++;
     if (!*p) {
         tt_dirent *o = calloc(r->n + 1, sizeof *o);
+        if (!o) return -1;
         for (int i = 0; i < r->n; i++) { snprintf(o[i].name, sizeof o[i].name, "%s", r->m[i].name); o[i].is_dir = 1; o[i].kind = 4; }
         *out = o; *n = r->n;
         return 0;
@@ -96,6 +97,7 @@ static void mount_disk(tt_image *im, tt_disk *d, mroot *r)
 static tt_fs *make_root(mroot *r)
 {
     tt_fs *f = calloc(1, sizeof *f);
+    if (!f) return NULL;
     snprintf(f->kind, sizeof f->kind, "root");
     f->p = r; f->readdir = mr_readdir; f->stat = mr_stat; f->read = mr_read; f->cl = mr_cl;
     return f;

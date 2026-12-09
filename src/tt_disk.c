@@ -47,6 +47,7 @@ int tt_apm_parse(tt_disk *d)
     uint32_t count = rd32(b + 4, le);
     if (count == 0 || count > 256) return -1;
     d->parts = calloc(count, sizeof(tt_part));
+    if (!d->parts) return -1;
     for (uint32_t i = 0; i < count; i++) {
         if (tt_read(d->src, 512 + (uint64_t)i * 512, b, 512)) break;
         int ebig = le ? (b[1] == 'N' || b[0] == 'N') : (b[1] == 'N');
@@ -98,8 +99,9 @@ tt_disk *tt_disk_from_src(tt_src *s, const char *fmt, char *err, size_t el)
     }
     int swab = 0, lsb = 0, big = 0;
     if (!sniff_apm(cur, &swab, &lsb, &big)) { seterr(err, el, "no TiVo partition map found"); tt_close(cur); return NULL; }
-    if (swab) cur = tt_src_swab(cur);
+    if (swab) { tt_src *sw = tt_src_swab(cur); if (!sw) { tt_close(cur); return NULL; } cur = sw; }
     tt_disk *d = calloc(1, sizeof *d);
+    if (!d) { tt_close(cur); return NULL; }
     d->src = cur; d->swab = swab; d->lsb = lsb;
     d->sectors = cur->size >= 0 ? (uint64_t)cur->size / 512 : 0;
     snprintf(d->fmt, sizeof d->fmt, "%s", f);
@@ -125,12 +127,12 @@ void tt_disk_close(tt_disk *d)
 
 int tt_part_read(tt_disk *d, const tt_part *p, uint64_t sec, void *buf, size_t nsec)
 {
-    if (sec + nsec > p->sectors) return -1;
+    if (nsec > p->sectors || sec > p->sectors - nsec) return -1;
     return tt_read(d->src, (p->start + sec) * 512, buf, nsec * 512);
 }
 int tt_part_write(tt_disk *d, const tt_part *p, uint64_t sec, const void *buf, size_t nsec)
 {
-    if (sec + nsec > p->sectors) return -1;
+    if (nsec > p->sectors || sec > p->sectors - nsec) return -1;
     return tt_write(d->src, (p->start + sec) * 512, buf, nsec * 512);
 }
 

@@ -141,7 +141,7 @@ static int ipc_connect(void)
 {
     const char *dirs[4] = {getenv("XDG_RUNTIME_DIR"), getenv("TMPDIR"), "/tmp", NULL};
     for (int d = 0; d < 3; d++) {
-        if (!dirs[d]) continue;
+        if (!dirs[d] || !dirs[d][0]) continue;
         for (int i = 0; i < 10; i++) {
             struct sockaddr_un a;
             memset(&a, 0, sizeof a);

@@ -297,7 +297,7 @@ static int open_live(tt_bak *b, tt_src *f, const uint8_t *h, char *err, size_t e
     uint64_t t1 = L64(h + 0x8c), t2 = L64(h + 0x94), media_at = L64(h + 0x9c), d1 = L64(h + 0xa4), d2 = L64(h + 0xac);
     int swab = (h[0x60] | h[0x61] << 8) != 0;
     if (n1 > 32 || n2 > 32 || t1 < 0xc4 || t2 < 0xc4 || d1 < 0xc4) { snprintf(err, el, "implausible MFS Live header"); return -1; }
-    lrec r1[32], r2[32];
+    lrec r1[32] = {0}, r2[32] = {0};
     uint8_t rec[40];
     for (uint32_t i = 0; i < n1 + n2; i++) {
         uint64_t at = i < n1 ? t1 + 40ULL * i : t2 + 40ULL * (i - n1);
