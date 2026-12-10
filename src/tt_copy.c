@@ -3,6 +3,7 @@
 #include "tt_apm.h"
 #include "tt_os.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -633,6 +634,22 @@ static int write_live(tt_disk *d, tt_src *out, int swab, const tt_copy_opts *o, 
 }
 
 /* ---------------------------------------------------------------- driver */
+/* A mounted volume on the target must not sit under the write: unmount the whole disk first (macOS, Linux; Windows locks volumes itself). */
+static int unmount_dev(const char *dst)
+{
+#if defined(__APPLE__) || defined(__linux__)
+    for (const char *c = dst; *c; c++) if (!(isalnum((unsigned char)*c) || strchr("/._-", *c))) return -1; /* goes to a shell */
+    char cmd[300];
+#ifdef __APPLE__
+    snprintf(cmd, sizeof cmd, "diskutil unmountDisk %s >/dev/null 2>&1", dst);
+#else
+    snprintf(cmd, sizeof cmd, "for m in $(awk '$1 ~ \"^%s\" {print $2}' /proc/mounts); do umount \"$m\" || exit 1; done", dst);
+#endif
+    return system(cmd) ? -1 : 0;
+#else
+    (void)dst; return 0;
+#endif
+}
 static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_copy_opts *o, char *err, size_t el)
 {
     tt_outfmt fmt = o->fmt;
@@ -676,6 +693,7 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
     tt_src *out;
     int sparse = 0;
     if (is_dev) {
+        if (unmount_dev(dst)) { err_(err, el, "cannot unmount %s; unmount it first", dst); return -1; }
         out = tt_src_file(dst, 1);
         if (out && out->size >= 0 && (uint64_t)out->size < total) { err_(err, el, "target %s is smaller than the image", dst); tt_close(out); return -1; }
     } else {
