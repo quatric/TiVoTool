@@ -31,6 +31,13 @@ ok "stream bytes (MFS runs in the media region)"
 $TT cat $T/swab.img /MFS/Recording/stream4 | cmp - $T/expect.bin || fail "swab stream"
 ok "byte-swapped image decodes"
 
+# truncated backup: smaller file, same contents
+$TT backup $T/plain.img $T/trunc.img --truncate >/dev/null 2>&1 || fail "truncated backup"
+[ "$(wc -c < $T/trunc.img)" -lt "$(wc -c < $T/plain.img)" ] || fail "truncated image is not smaller"
+[ "$($TT cat $T/trunc.img /MFS/hello.txt)" = "hello from tivotool" ] || fail "truncated read"
+$TT cat $T/trunc.img /MFS/Recording/stream4 | cmp - $T/expect.bin || fail "truncated stream"
+ok "truncated backup"
+
 # containers
 gzip -kf $T/plain.img
 [ "$($TT cat $T/plain.img.gz /MFS/hello.txt)" = "hello from tivotool" ] || fail "gzip"

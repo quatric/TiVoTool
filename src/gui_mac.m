@@ -172,6 +172,7 @@ void tt_mac_tivo_show(void);
     [self setStatus:what];
     [bar setDoubleValue:0];
     [bar setHidden:NO];
+    [cancelBtn setEnabled:YES];
     [cancelBtn setHidden:NO];
 }
 - (void)end:(NSString *)msg ok:(BOOL)ok
@@ -183,7 +184,13 @@ void tt_mac_tivo_show(void);
     tt_sfx(ok ? TT_SFX_DONE : TT_SFX_ERROR);
     if (ok) tt_discord_webhook("TiVoTool: a job finished");
 }
-- (void)cancelJob:(id)s { cancel = 1; g_serve_stop = 1; }
+- (void)cancelJob:(id)s
+{
+    cancel = 1;
+    g_serve_stop = 1;
+    [cancelBtn setEnabled:NO];
+    [self setStatus:@"Cancelling... (a drive that is slow to answer can take a moment)"];
+}
 - (void)setProgress:(NSNumber *)n { [bar setDoubleValue:[n doubleValue]]; }
 
 - (int)copyOut:(NSString *)path to:(NSString *)dest size:(uint64_t)sz
@@ -298,7 +305,7 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
         });
     });
 }
-/* Replace With File...: edit an MFS file in place (see tt_edit_file). Warns first; the box remembers "don't tell me again". */
+/* Write File to MFS...: edit an MFS file in place (see tt_edit_file). Warns first; the box remembers "don't tell me again". */
 - (void)replaceFile:(id)s
 {
     TTNode *n = [self selected];
@@ -380,7 +387,7 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
     return r == NSAlertFirstButtonReturn ? [tf stringValue] : nil;
 }
 
-- (void)runCopy:(BOOL)restore src:(NSString *)src dst:(NSString *)dst fmt:(int)fmt swab:(int)swab force:(int)force
+- (void)runCopy:(BOOL)restore src:(NSString *)src dst:(NSString *)dst fmt:(int)fmt swab:(int)swab force:(int)force trunc:(int)trunc
 {
     [self begin:restore ? @"Restoring..." : @"Backing up..."];
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
@@ -390,6 +397,7 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
         o.swab_out = swab;
         o.force = force;
         o.level = 6;
+        o.truncate = trunc;
         o.progress = progress_cb;
         o.ud = (__bridge void *)self;
         o.cancel = &cancel;
@@ -441,16 +449,22 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
     NSString *src = [self pickDrive:@"Back up" msg:@"Choose the TiVo drive to back up, or an image file. Drives need permission to read; run TiVoTool as an administrator if the size shows as unknown." button:@"Choose Destination..." save:NO];
     if (!src) return;
     NSSavePanel *sp = [NSSavePanel savePanel];
-    NSPopUpButton *pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 260, 26) pullsDown:NO];
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 440, 62)];
+    NSPopUpButton *pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 32, 260, 26) pullsDown:NO];
     [pop addItemsWithTitles:@[ @"Raw image (.img)", @"Virtual hard disk (.vhd)", @"mfstools backup (.tbk, compressed)" ]];
-    [sp setAccessoryView:pop];
+    NSButton *trunc = [[NSButton alloc] initWithFrame:NSMakeRect(0, 4, 440, 22)];
+    [trunc setButtonType:NSSwitchButton];
+    [trunc setTitle:@"Truncated: stop after the last used data (raw image only, smaller file)"];
+    [acc addSubview:pop];
+    [acc addSubview:trunc];
+    [sp setAccessoryView:acc];
     [sp setNameFieldStringValue:@"tivo-backup.img"];
     if ([sp runModal] != NSFileHandlingPanelOKButton) return;
     NSInteger sel = [pop indexOfSelectedItem];
     NSString *dst = [[sp URL] path];
     NSString *ext = sel == 1 ? @"vhd" : sel == 2 ? @"tbk" : nil;
     if (ext && ![[dst pathExtension] isEqualToString:ext]) dst = [[dst stringByDeletingPathExtension] stringByAppendingPathExtension:ext];
-    [self runCopy:NO src:src dst:dst fmt:sel == 1 ? TT_OUT_VHD : sel == 2 ? TT_OUT_TBK : TT_OUT_RAW swab:-1 force:0];
+    [self runCopy:NO src:src dst:dst fmt:sel == 1 ? TT_OUT_VHD : sel == 2 ? TT_OUT_TBK : TT_OUT_RAW swab:-1 force:0 trunc:sel == 0 && [trunc state] == NSOnState];
 }
 
 - (void)restore:(id)s
@@ -472,7 +486,7 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
         [a addButtonWithTitle:@"Erase and Restore"];
         if ([a runModal] != NSAlertSecondButtonReturn) return;
     }
-    [self runCopy:YES src:src dst:dst fmt:TT_OUT_RAW swab:-1 force:dev];
+    [self runCopy:YES src:src dst:dst fmt:TT_OUT_RAW swab:-1 force:dev trunc:0];
 }
 
 /* ---------------------------------------------------------------- serve */
@@ -564,6 +578,7 @@ static void *serve_thread(void *p)
     [fm addItemWithTitle:@"Extract All..." action:@selector(extractAll:) keyEquivalent:@""];
     [fm addItemWithTitle:@"Back Up..." action:@selector(backup:) keyEquivalent:@"b"];
     [fm addItemWithTitle:@"Restore..." action:@selector(restore:) keyEquivalent:@"r"];
+    [fm addItemWithTitle:@"Write File to MFS..." action:@selector(replaceFile:) keyEquivalent:@""];
     [fm addItemWithTitle:@"TiVo Remote and Recordings..." action:@selector(tivoWindow:) keyEquivalent:@"t"];
     [fileItem setSubmenu:fm];
     [NSApp setMainMenu:bar_];
@@ -590,7 +605,7 @@ static void *serve_thread(void *p)
     [cv addSubview:logo];
     struct { NSString *t; SEL a; CGFloat w; } bt[] = {
         {@"Open Image...", @selector(openImage:), 110}, {@"Extract...", @selector(extract:), 90}, {@"View Recording", @selector(viewSelected:), 120},
-        {@"Back Up...", @selector(backup:), 92}, {@"Restore...", @selector(restore:), 92}, {@"Share", @selector(serve:), 70}, {@"Info", @selector(showInfo:), 60}, {@"TiVo...", @selector(tivoWindow:), 80}};
+        {@"Back Up...", @selector(backup:), 92}, {@"Restore...", @selector(restore:), 92}, {@"Write File...", @selector(replaceFile:), 110}, {@"Share", @selector(serve:), 70}, {@"Info", @selector(showInfo:), 60}, {@"TiVo...", @selector(tivoWindow:), 80}};
     CGFloat x = 56;
     for (unsigned i = 0; i < sizeof bt / sizeof bt[0]; i++) {
         NSButton *b = [self button:bt[i].t action:bt[i].a x:x w:bt[i].w];
@@ -618,7 +633,7 @@ static void *serve_thread(void *p)
     [cm addItem:[NSMenuItem separatorItem]];
     [cm addItemWithTitle:@"View Recording" action:@selector(viewSelected:) keyEquivalent:@""];
     [cm addItem:[NSMenuItem separatorItem]];
-    [cm addItemWithTitle:@"Replace With File..." action:@selector(replaceFile:) keyEquivalent:@""];
+    [cm addItemWithTitle:@"Write File to MFS..." action:@selector(replaceFile:) keyEquivalent:@""];
     for (NSMenuItem *mi in [cm itemArray]) [mi setTarget:self];
     [outline setMenu:cm];
     [outline setDataSource:self];
@@ -680,10 +695,32 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total)
     dispatch_async(dispatch_get_main_queue(), ^{ [a setProgress:[NSNumber numberWithDouble:p]]; });
 }
 
+/* Easter egg: 76543210 typed anywhere in the program. */
+@interface TTApplication : NSApplication {
+    NSString *typed;
+}
+@end
+@implementation TTApplication
+- (void)sendEvent:(NSEvent *)e
+{
+    [super sendEvent:e];
+    if ([e type] != NSKeyDown) return;
+    NSString *c = [e charactersIgnoringModifiers];
+    if (![c length]) return;
+    NSString *t = [(typed ? typed : @"") stringByAppendingString:c];
+    if ([t length] > 8) t = [t substringFromIndex:[t length] - 8];
+    typed = t;
+    if ([t isEqualToString:@"76543210"]) {
+        typed = @"";
+        NSRunAlertPanel(@"Stack smashing detected! Please buy a new one.", @"", @"OK", nil, nil);
+    }
+}
+@end
+
 int main(void)
 {
     @autoreleasepool {
-        NSApplication *app = [NSApplication sharedApplication];
+        NSApplication *app = [TTApplication sharedApplication];
         TTApp *d = [[TTApp alloc] init];
         [app setDelegate:d];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];

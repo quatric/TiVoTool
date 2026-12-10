@@ -44,6 +44,32 @@ static int ends_with(const char *s, const char *suf)
 }
 
 /* ------------------------------------------------------------------- raw */
+/* the end of the last non-zero data, rounded up to a whole MiB: where a truncated image stops */
+static uint64_t used_end(tt_disk *d, uint64_t total, const tt_copy_opts *o)
+{
+    uint8_t *buf = malloc(CHUNK);
+    if (!buf) return total;
+    uint64_t end = total, res = total;
+    while (end > 0) {
+        if (o->cancel && *o->cancel) break;
+        uint64_t st = (end - 1) / CHUNK * CHUNK;
+        size_t n = (size_t)(end - st);
+        if (tt_read(d->src, st, buf, n)) break;
+        if (!is_zero(buf, n)) {
+            size_t k = n;
+            while (k && !buf[k - 1]) k--;
+            res = st + k;
+            res = (res + CHUNK - 1) / CHUNK * CHUNK;
+            if (res > total) res = total;
+            break;
+        }
+        end = st;
+        if (!end) res = CHUNK < total ? CHUNK : total;   /* all zero: keep one MiB */
+        if (o->progress) o->progress(o->ud, total - end, total);
+    }
+    free(buf);
+    return res;
+}
 static int write_raw(tt_disk *d, tt_src *out, uint64_t total, int swab, int sparse, const tt_copy_opts *o, char *err, size_t el)
 {
     uint8_t *buf = malloc(CHUNK);
@@ -642,6 +668,11 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
         tt_close(probe);
     }
     if (is_dev && !o->force) { err_(err, el, "refusing to write to a raw device without --yes (%s)", dst); return -1; }
+    if (o->truncate && fmt == TT_OUT_RAW) {
+        uint64_t t = used_end(d, total, o);
+        if (o->cancel && *o->cancel) { err_(err, el, "cancelled", NULL); return -1; }
+        total = t;
+    }
     tt_src *out;
     int sparse = 0;
     if (is_dev) {
@@ -652,6 +683,7 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
         sparse = 1;
     }
     if (!out) { err_(err, el, "cannot open %s for writing", dst); return -1; }
+    if (!is_dev) tt_src_nocache(out);
     int rc = write_raw(d, out, total, swab, sparse, o, err, el);
     if (!rc && fmt == TT_OUT_VHD) {
         uint8_t f[512];
@@ -660,6 +692,7 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
         if (rc) err_(err, el, "cannot write the VHD footer", NULL);
     }
     tt_close(out);
+    if (rc && !is_dev) remove(dst);   /* a cancelled or failed file is not left behind, however big it was made */
     return rc;
 }
 

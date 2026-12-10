@@ -88,6 +88,14 @@ static void file_cl(tt_src *s)
     tt_fd_close(f->fd);
     free(f);
 }
+void tt_src_nocache(tt_src *s)
+{
+#if defined(__APPLE__) && !defined(_WIN32)
+    if (s && s->rd == file_rd) fcntl(((fsrc *)s->p)->fd, F_NOCACHE, 1);
+#else
+    (void)s;
+#endif
+}
 tt_src *tt_src_file(const char *path, int rw)
 {
     tt_fd fd = tt_fd_open(path, rw);

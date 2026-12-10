@@ -214,6 +214,7 @@ typedef struct {
     void (*progress)(void *ud, uint64_t done, uint64_t total);
     void *ud;
     volatile int *cancel;
+    int truncate;        /* raw .img only: stop after the last non-zero data (a smaller file; it reads back like the full image) */
 } tt_copy_opts;
 /* Back up a source (raw device / raw image / vhd / zip) to a file. */
 int tt_backup(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el);
@@ -240,6 +241,8 @@ void tt_fmt_size(uint64_t n, char *out, size_t sz);
 /* Whole drives that can be backed up or restored onto (macOS: /dev/rdiskN, internal IDE/SATA ones too, but not a disk with a mounted volume). */
 typedef struct { char path[32]; char name[96]; uint64_t size; } tt_drive;
 int tt_list_drives(tt_drive *d, int max);
+/* Ask the OS not to cache a big sequential file written by us (macOS), so a multi-GB backup does not swamp the machine. */
+void tt_src_nocache(tt_src *s);
 /* Discord Rich Presence + webhook (best effort, never fatal) */
 void tt_discord_presence(const char *state, const char *details);
 int tt_discord_webhook(const char *message);
