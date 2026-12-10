@@ -43,7 +43,7 @@ static void usage(void)
         "usage: tivotool <command> [options]\n\n"
         "  info <image>                      partitions, MFS and ext summary\n"
         "  ls <image> [path]                 list files (paths start with /MFS or /<n>-<partition>)\n"
-        "  put <image> <mfs path> <file>     replace an MFS file's contents (img, fixed vhd in place; tbk/bak to a new -edited backup); --yes skips the warning\n"
+        "  put <image> <mfs path> <file> [--new]   replace an MFS file's contents (--new: create a small file, up to 452 bytes, experimental) (img, fixed vhd in place; tbk/bak to a new -edited backup); --yes skips the warning\n"
         "  cat <image> <path>                write a file to stdout\n"
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
         "  backup <disk> <out> [-f raw|vhd|tbk|tbk3|live] [--swab|--no-swab] [--truncate]   (--truncate: raw only, stop after the last used data)\n"
@@ -314,13 +314,14 @@ static int cmd_mfsexpand(int argc, char **argv)
 static int cmd_put(int argc, char **argv)
 {
     /* put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--out new-backup]: replace an MFS file's contents */
-    const char *pos[3]; int np = 0, yes = 0; const char *out = NULL;
+    const char *pos[3]; int np = 0, yes = 0, create = 0; const char *out = NULL;
     for (int i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--yes")) yes = 1;
+        else if (!strcmp(argv[i], "--new")) create = 1;
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
         else if (np < 3) pos[np++] = argv[i];
     }
-    if (np < 3) { fprintf(stderr, "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--out edited-backup]\n"); return 2; }
+    if (np < 3) { fprintf(stderr, "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--new] [--out edited-backup]\n"); return 2; }
     char pref[16] = "";
     if (!yes && !(tt_pref_get("edit_warning", pref, sizeof pref) && !strcmp(pref, "off"))) {
         fprintf(stderr, "%s [y/N] ", TT_EDIT_WARNING);
@@ -334,10 +335,10 @@ static int cmd_put(int argc, char **argv)
     if (!d || (l > 0 && fread(d, 1, (size_t)l, f) != (size_t)l)) { fclose(f); free(d); fprintf(stderr, "tivotool: cannot read %s\n", pos[2]); return 1; }
     fclose(f);
     char e[300] = "", done[1100] = "";
-    int rc = tt_edit_file(pos[0], pos[1], d, (size_t)l, out, done, sizeof done, e, sizeof e);
+    int rc = create ? tt_create_file(pos[0], pos[1], d, (size_t)l, out, done, sizeof done, e, sizeof e) : tt_edit_file(pos[0], pos[1], d, (size_t)l, out, done, sizeof done, e, sizeof e);
     free(d);
     if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
-    printf("replaced %s (%ld bytes) in %s\n", pos[1], l, done);
+    printf("%s %s (%ld bytes) in %s\n", create ? "created" : "replaced", pos[1], l, done);
     return 0;
 }
 

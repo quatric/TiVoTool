@@ -730,17 +730,17 @@ int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *er
 }
 
 /* ------------------------------------------------------------------ editing a file inside an image or backup */
-static int edit_in_disk(const char *path, const char *mfs_path, const void *data, size_t len, char *err, size_t el)
+static int edit_in_disk(const char *path, const char *mfs_path, const void *data, size_t len, int create, char *err, size_t el)
 {
     tt_disk *d = tt_disk_open(path, 1, NULL, err, el);
     if (!d) return -1;
     tt_mfs *m = tt_mfs_open(d, err, el);
     int rc = -1;
-    if (m) { rc = tt_mfs_replace(m, mfs_path, data, len, err, el); tt_mfs_close(m); }
+    if (m) { rc = create ? tt_mfs_create(m, mfs_path, data, len, err, el) : tt_mfs_replace(m, mfs_path, data, len, err, el); tt_mfs_close(m); }
     tt_disk_close(d);
     return rc;
 }
-int tt_edit_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el)
+static int edit_impl(const char *image, const char *mfs_path, const void *data, size_t len, int create, const char *out_backup, char *done_path, size_t dn, char *err, size_t el)
 {
     uint8_t h[16] = {0};
     FILE *f = fopen(image, "rb");
@@ -753,7 +753,7 @@ int tt_edit_file(const char *image, const char *mfs_path, const void *data, size
     if (v3) { snprintf(err, el, "TBK3 backups cannot be restored yet, so they cannot be edited"); return -1; }
     if (!live && !v1) {
         if (done_path) snprintf(done_path, dn, "%s", image);
-        return edit_in_disk(image, mfs_path, data, len, err, el);
+        return edit_in_disk(image, mfs_path, data, len, create, err, el);
     }
     /* a backup: restore to a temporary image beside it, edit that, write a new backup, remove the temporary image */
     char out[1100], tmp[1100], base[1000], *dot;
@@ -771,7 +771,7 @@ int tt_edit_file(const char *image, const char *mfs_path, const void *data, size
     memset(&o, 0, sizeof o);
     o.fmt = TT_OUT_RAW; o.swab_out = -1; o.level = 6;
     int rc = tt_restore(image, tmp, &o, err, el);
-    if (!rc) rc = edit_in_disk(tmp, mfs_path, data, len, err, el);
+    if (!rc) rc = edit_in_disk(tmp, mfs_path, data, len, create, err, el);
     if (!rc) {
         memset(&o, 0, sizeof o);
         o.swab_out = -1; o.level = 6;
@@ -783,4 +783,13 @@ int tt_edit_file(const char *image, const char *mfs_path, const void *data, size
     if (rc) remove(out);
     else if (done_path) snprintf(done_path, dn, "%s", out);
     return rc;
+}
+
+int tt_edit_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el)
+{
+    return edit_impl(image, mfs_path, data, len, 0, out_backup, done_path, dn, err, el);
+}
+int tt_create_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el)
+{
+    return edit_impl(image, mfs_path, data, len, 1, out_backup, done_path, dn, err, el);
 }

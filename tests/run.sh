@@ -53,6 +53,18 @@ $TT restore $T/out.tbk $T/restored.img >/dev/null 2>&1 || fail "restore tbk"
 [ "$($TT cat $T/restored.img /MFS/hello.txt)" = "hello from tivotool" ] || fail "restored read"
 $TT cat $T/restored.img /MFS/Recording/stream4 | cmp - $T/expect.bin || fail "restored stream"
 ok "restore tbk to a raw image"
+# ---- creating a small new file
+cp $T/plain.img $T/new.img
+printf 'brand new' > $T/newfile.txt
+$TT put $T/new.img /MFS/created.txt $T/newfile.txt --new --yes >/dev/null 2>&1 || fail "create small file"
+[ "$($TT cat $T/new.img /MFS/created.txt)" = "brand new" ] || fail "created file content"
+$TT ls $T/new.img /MFS | grep -q created.txt || fail "created file listed"
+[ "$($TT cat $T/new.img /MFS/hello.txt)" = "hello from tivotool" ] || fail "old file damaged by create"
+$TT put $T/new.img /MFS/Recording/inside.txt $T/newfile.txt --new --yes >/dev/null 2>&1 || fail "create in a subfolder"
+$TT put $T/new.img /MFS/created.txt $T/newfile.txt --new --yes >/dev/null 2>&1 && fail "create over an existing file accepted"
+head -c 500 /dev/zero > $T/toobig.bin; $TT put $T/new.img /MFS/big.bin $T/toobig.bin --new --yes >/dev/null 2>&1 && fail "oversized create accepted"
+[ "$($TT verify $T/new.img)" = "$($TT verify $T/plain.img)" ] || fail "volume checksums changed by create"
+ok "create a small MFS file"
 # ---- editing: replace an MFS file inside an image, a vhd and a backup (with the PROM warning)
 cp $T/plain.img $T/edit.img
 echo "changed by tivotool" > $T/new.txt

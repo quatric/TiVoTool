@@ -31,6 +31,15 @@ static uint32_t icrc(const uint8_t *d)
     for (int i = 0; i < 512; i++) { uint8_t b = (i >= 48 && i < 52) ? pat[i - 48] : d[i]; c = ctab[(c ^ b) & 0xff] ^ ((c >> 8) & 0x00FFFFFF); }
     return c;
 }
+/* MFS checksum of size bytes with the word at off treated as 0xdeadf00d, stored big-endian at off */
+static void set_crc(uint8_t *d, size_t size, size_t off)
+{
+    static const uint8_t pat[4] = {0xde, 0xad, 0xf0, 0x0d};
+    uint32_t c = 0;
+    icrc(d);   /* builds the table */
+    for (size_t i = 0; i < size; i++) { uint8_t b = (i >= off && i < off + 4) ? pat[i - off] : d[i]; c = ctab[(c ^ b) & 0xff] ^ ((c >> 8) & 0x00FFFFFF); }
+    p32(d + off, c);
+}
 static void inode_crc(uint32_t fsid)
 {
     uint8_t *e = vol(64 + ((fsid * 0x106d9) & 127) * 2);
@@ -82,6 +91,7 @@ int main(int argc, char **argv)
     strcpy((char *)h + 0x24, "/dev/hda2 /dev/hda3");
     p32(h + 0xa4, APP_SEC + MEDIA_SEC);
     p32(h + 0xc4, 16); p32(h + 0xc8, 32); p32(h + 0xcc, 1);
+    set_crc(h, 232, 8);
     /* zone map tables: inode(16) -> app(17) -> media(18) */
     struct { int type; uint32_t first, size; uint32_t at, bak, next, nextbak; } z[3] = {
         {0, 64, 256, 16, 32, 17, 33}, {1, 512, 1024, 17, 33, 18, 34}, {2, APP_SEC, MEDIA_SEC, 18, 34, 0, 0}};
@@ -90,6 +100,7 @@ int main(int argc, char **argv)
         p32(t, z[i].at); p32(t + 4, z[i].bak); p32(t + 8, 1);
         p32(t + 12, z[i].next); p32(t + 16, z[i].next ? z[i].nextbak : 0); p32(t + 20, z[i].next ? 1 : 0);
         p32(t + 32, z[i].type); p32(t + 44, z[i].first); p32(t + 52, z[i].size); p32(t + 60, z[i].size / 2);
+        set_crc(t, 512, 40);
         memcpy(vol(z[i].bak), t, 512);
     }
     /* file fsid 2 data */
@@ -100,9 +111,14 @@ int main(int argc, char **argv)
     uint32_t frun[2] = {600, 1}, srun[2] = {APP_SEC + 100, 80};
     inode(2, 1, 20, 0, 1, frun, 0, 0, 0);
     inode(4, 2, 10, 0, 1, srun, 4096, 10, 0);
+    /* a small file stored inside its inode (what tt_mfs_create models new files on) */
+    inode(5, 1, 4, 0x40000000u, 0, NULL, 0, 0, 0);
+    memcpy(vol(64 + ((5 * 0x106d9) & 127) * 2) + 0x3c, "tiny", 4);
+    inode_crc(5);
     uint8_t d[512] = {0};
     int o = 4;
     o = adddir(d, o, 2, 1, "hello.txt");
+    o = adddir(d, o, 5, 1, "tiny.txt");
     o = adddir(d, o, 3, 4, "Recording");
     inline_dir(1, d, o, 0);
     memset(d, 0, sizeof d);

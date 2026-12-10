@@ -5,6 +5,8 @@
 
 #include <pthread.h>
 
+static NSString *childPath_(NSString *parent, NSString *name) { return [parent isEqualToString:@"/"] ? [@"/" stringByAppendingString:name] : [NSString stringWithFormat:@"%@/%@", parent, name]; }
+
 @interface TTNode : NSObject {
 @public
     NSString *name, *path;
@@ -309,12 +311,16 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
 - (void)replaceFile:(id)s
 {
     TTNode *n = [self selected];
-    if (!img || !n || n->isDir || busy) return;
+    if (!img || busy) return;
+    /* a file selected: replace it; a folder (or nothing) selected: make a new file in it */
+    BOOL create = !n || n->isDir;
+    NSString *dirp = n ? n->path : @"/";
+    if (create && ![dirp hasPrefix:@"/MFS"]) { [self alert:@"Pick a folder inside MFS" text:@"Select a folder under MFS (or a file to replace) first."]; return; }
     char pv[16] = "";
     if (!(tt_pref_get("edit_warning", pv, sizeof pv) && !strcmp(pv, "off"))) {
         NSAlert *a = [[NSAlert alloc] init];
-        [a setMessageText:@"Edit this image?"];
-        [a setInformativeText:[NSString stringWithUTF8String:TT_EDIT_WARNING]];
+        [a setMessageText:create ? @"Create a new file in this image? (experimental)" : @"Edit this image?"];
+        [a setInformativeText:create ? [NSString stringWithFormat:@"%s\n\nNew files are limited to 452 bytes for now and have not been tried on a TiVo. Back up the drive first.", TT_EDIT_WARNING] : [NSString stringWithUTF8String:TT_EDIT_WARNING]];
         [a addButtonWithTitle:@"Edit"];
         [a addButtonWithTitle:@"Cancel"];
         [a setShowsSuppressionButton:YES];
@@ -324,17 +330,20 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
         if (r != NSAlertFirstButtonReturn) return;
     }
     NSOpenPanel *op = [NSOpenPanel openPanel];
-    [op setPrompt:@"Replace With This File"];
+    [op setPrompt:create ? @"Create From This File" : @"Replace With This File"];
     if ([op runModal] != NSFileHandlingPanelOKButton) return;
     NSData *d = [NSData dataWithContentsOfFile:[[op URL] path]];
     if (!d) { [self alert:@"Cannot read the file" text:[[op URL] path]]; return; }
-    NSString *image = [NSString stringWithUTF8String:img->path], *mp = n->path;
+    NSString *newName = [[[op URL] path] lastPathComponent];
+    if (create && [d length] > 452) { [self alert:@"File too big" text:@"New files can hold at most 452 bytes for now."]; return; }
+    NSString *image = [NSString stringWithUTF8String:img->path], *mp = create ? childPath_(dirp, newName) : n->path;
     char err[300] = "", done[1100] = "";
     tt_image_close(img); img = NULL; root = nil; [outline reloadData];
-    int rc = tt_edit_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err);
-    if (rc) { tt_sfx(TT_SFX_ERROR); [self alert:@"Edit failed" text:[NSString stringWithUTF8String:err]]; [self openPath:image]; return; }
+    int rc = create ? tt_create_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err)
+                    : tt_edit_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err);
+    if (rc) { tt_sfx(TT_SFX_ERROR); [self alert:create ? @"Create failed" : @"Edit failed" text:[NSString stringWithUTF8String:err]]; [self openPath:image]; return; }
     [self openPath:[NSString stringWithUTF8String:done]];
-    [self setStatus:[NSString stringWithFormat:@"Replaced %@ (%lu bytes) in %s", n->name, (unsigned long)[d length], done]];
+    [self setStatus:[NSString stringWithFormat:@"%@ %@ (%lu bytes) in %s", create ? @"Created" : @"Replaced", create ? newName : n->name, (unsigned long)[d length], done]];
 }
 /* right-click menu: the row under the pointer becomes the selection first */
 - (void)menuNeedsUpdate:(NSMenu *)m
@@ -583,7 +592,7 @@ static void *serve_thread(void *p)
     [fm addItemWithTitle:@"Extract All..." action:@selector(extractAll:) keyEquivalent:@""];
     [fm addItemWithTitle:@"Back Up..." action:@selector(backup:) keyEquivalent:@"b"];
     [fm addItemWithTitle:@"Restore..." action:@selector(restore:) keyEquivalent:@"r"];
-    [fm addItemWithTitle:@"Write File to MFS..." action:@selector(replaceFile:) keyEquivalent:@""];
+    [fm addItemWithTitle:@"Write File to MFS (replace, or new in a folder)..." action:@selector(replaceFile:) keyEquivalent:@""];
     [fm addItemWithTitle:@"TiVo Remote and Recordings..." action:@selector(tivoWindow:) keyEquivalent:@"t"];
     [fileItem setSubmenu:fm];
     [NSApp setMainMenu:bar_];

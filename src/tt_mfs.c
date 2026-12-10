@@ -1269,3 +1269,200 @@ int tt_mfs_replace(tt_mfs *m, const char *path, const void *data, size_t len, ch
     if (vol_write(m, sec, two, 2)) { snprintf(err, el, "writing the inode failed"); return -1; }
     return 0;
 }
+
+/* ------------------------------------------------------------------ creating a small file
+ * EXPERIMENTAL. A new file of up to 452 bytes is stored inside its own inode (as many of the TiVo's small files are), so no
+ * data blocks and no zone bitmaps are touched: it takes a free inode slot (hash chain, as tt_mfs_inode walks it), a directory
+ * entry, and nothing else. The new inode is modelled on an existing small file of the volume. The fsid is well above every
+ * fsid in use so the TiVo's own counter is unlikely to reach it. The transaction log is not touched. Checked by reading the
+ * file back through the directory; not tested on a TiVo. */
+#define SMALL_MAX (512 - 0x3c)
+
+static int find_inode_num(tt_mfs *m, uint32_t fsid, uint32_t *num, tt_inode *out)
+{
+    uint32_t base = (uint32_t)((uint64_t)fsid * MFS_FSID_HASH) & (m->inodes - 1), n = base;
+    do {
+        if (tt_mfs_inode_by_num(m, n, out)) return -1;
+        if (out->fsid == fsid && out->refcount) { *num = n; return 0; }
+        if (!(out->flags & INODE_CHAINED)) return -1;
+        n = (n + 1) % m->inodes;
+    } while (n != base);
+    return -1;
+}
+static int put_inode(tt_mfs *m, uint32_t n, uint8_t raw[512])
+{
+    uint8_t two[1024];
+    uint64_t sec = inode_sector(m, n);
+    if (!sec) return -1;
+    crc_set(raw, 512, 48, m->lsb);
+    memcpy(two, raw, 512); memcpy(two + 512, raw, 512);
+    return vol_write(m, sec, two, 2);
+}
+/* write bytes into an inode's data runs (not for embedded data) */
+static int poke_runs(tt_mfs *m, const tt_inode *in, uint64_t off, const uint8_t *data, size_t len)
+{
+    int le = m->lsb;
+    size_t esz = m->is64 ? 12 : 8;
+    uint64_t pos = 0;
+    for (uint32_t i = 0; i < in->numblocks && len; i++) {
+        if (0x3c + (size_t)(i + 1) * esz > 512) break;
+        const uint8_t *e = in->raw + 0x3c + (size_t)i * esz;
+        uint64_t rs = m->is64 ? gsec64(e, le) : g32(e, le), rc = g32(e + (m->is64 ? 8 : 4), le), rb = rc * 512;
+        while (len && off >= pos && off < pos + rb) {
+            uint64_t within = off - pos, sec = rs + within / 512;
+            size_t head = (size_t)(within % 512), take = 512 - head;
+            uint8_t s[512];
+            if (take > len) take = len;
+            if (take < 512 && vol_read(m, sec, s, 1)) return -1;
+            memcpy(s + head, data, take);
+            if (vol_write(m, sec, s, 1)) return -1;
+            data += take; off += take; len -= take;
+        }
+        pos += rb;
+    }
+    return len ? -1 : 0;
+}
+typedef struct { uint32_t maxfsid; tt_inode tmpl; int have; } cscan;
+static int create_cb(const tt_inode *in, void *ud)
+{
+    cscan *c = ud;
+    if (in->fsid > c->maxfsid && in->fsid < 0x70000000u) c->maxfsid = in->fsid;
+    if (in->refcount && (in->flags & (INODE_DATA | INODE_DATA2)) && (in->type == 1 || (in->type == 8 && !c->have))) {
+        if (!c->have || (in->type == 1 && c->tmpl.type != 1)) { c->tmpl = *in; c->have = 1; }
+    }
+    return 0;
+}
+
+int tt_mfs_create(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el)
+{
+    int le = m->lsb;
+    if (m->hk) { snprintf(err, el, "this image is not editable (backup stream)"); return -1; }
+    if (len > SMALL_MAX) { snprintf(err, el, "new files can hold at most %d bytes for now (the data is stored inside the inode); %zu is too big", SMALL_MAX, len); return -1; }
+    char vmsg[200];
+    if (tt_mfs_verify(m, vmsg, sizeof vmsg) > 0) { snprintf(err, el, "refusing to change a volume with bad checksums: %s", vmsg); return -1; }
+    if (!strncmp(path, "/MFS/", 5)) path += 4;
+    char dirp[600], name[300];
+    const char *sl = strrchr(path, '/');
+    if (path[0] != '/' || !sl || !sl[1]) { snprintf(err, el, "give the full path of the new file, like /Folder/name"); return -1; }
+    snprintf(name, sizeof name, "%s", sl + 1);
+    snprintf(dirp, sizeof dirp, "%.*s", (int)(sl - path), path);
+    size_t nl = strlen(name);
+    if (nl > 120 || strchr(name, '/')) { snprintf(err, el, "bad file name"); return -1; }
+    if (tt_mfs_resolve(m, path)) { snprintf(err, el, "%s already exists; use Replace to change it", path); return -1; }
+    uint32_t dfsid = dirp[0] ? tt_mfs_resolve(m, dirp) : (m->root_fsid ? m->root_fsid : 1);
+    if (!dfsid) { snprintf(err, el, "no such folder in MFS: %s", dirp[0] ? dirp : "/"); return -1; }
+    uint32_t dnum;
+    tt_inode din;
+    if (find_inode_num(m, dfsid, &dnum, &din) || din.type != 4) { snprintf(err, el, "%s is not a folder", dirp[0] ? dirp : "/"); return -1; }
+    if (!crc_ok(din.raw, 512, 48, le)) { snprintf(err, el, "the folder's inode checksum does not verify; refusing to write"); return -1; }
+
+    /* the folder's contents */
+    uint64_t dsz = tt_inode_bytes(&din);
+    if (dsz < 4 || dsz > (1u << 20)) { snprintf(err, el, "unusual folder size; refusing"); return -1; }
+    uint8_t *buf = calloc(1, (size_t)dsz + 1024);
+    if (!buf) return -1;
+    int rc = -1;
+    if (tt_mfs_read(m, &din, 0, buf, (size_t)dsz) < 4) { snprintf(err, el, "cannot read the folder"); goto out; }
+    uint32_t dsize = g16(buf, le), dflags = g16(buf + 2, le);
+    if (dflags == 0x200) { snprintf(err, el, "this folder is a meta directory; pick one of the folders it lists"); goto out; }
+    if (dsize < 4 || dsize > dsz) { snprintf(err, el, "folder data looks wrong; refusing"); goto out; }
+    uint64_t cap = 0;
+    int dembedded = (din.flags & (INODE_DATA | INODE_DATA2)) != 0;
+    if (dembedded) cap = SMALL_MAX;
+    else {
+        size_t esz = m->is64 ? 12 : 8;
+        for (uint32_t i = 0; i < din.numblocks && 0x3c + (size_t)(i + 1) * esz <= 512; i++) cap += (uint64_t)g32(din.raw + 0x3c + (size_t)i * esz + (m->is64 ? 8 : 4), le) * 512;
+    }
+    /* where the entry goes: sorted position if the folder is sorted, else the end */
+    uint32_t at = dsize, p = 4;
+    int sorted = 1, placed = 0;
+    char prev[TT_MAX_NAME] = "";
+    while (p + 8 <= dsize) {
+        const uint8_t *s = buf + p + 4;
+        unsigned elen = s[0];
+        if (elen < 8) break;
+        char nm[TT_MAX_NAME];
+        size_t k = strnlen((const char *)s + 2, elen > 6 ? elen - 6 : 0);
+        if (k >= TT_MAX_NAME) k = TT_MAX_NAME - 1;
+        memcpy(nm, s + 2, k); nm[k] = 0;
+        if (strcmp(prev, nm) > 0) sorted = 0;
+        if (!placed && strcmp(nm, name) > 0) { at = p; placed = 1; }
+        snprintf(prev, sizeof prev, "%s", nm);
+        p += (elen + 3) & ~3u;
+    }
+    if (!sorted) at = dsize;
+    unsigned elen = 6 + (unsigned)nl + 1, adv = (elen + 3) & ~3u;
+    if ((uint64_t)dsize + adv > cap) { snprintf(err, el, "the folder is full (%llu bytes of room); growing a folder is not supported", (unsigned long long)cap); goto out; }
+
+    /* a free inode slot, a new fsid and an existing small file to model the inode on */
+    cscan cs;
+    memset(&cs, 0, sizeof cs);
+    tt_mfs_foreach_inode(m, create_cb, &cs);
+    if (!cs.have) { snprintf(err, el, "this volume has no small file to model the new inode on"); goto out; }
+    if (cs.maxfsid > 0x6ff00000u) { snprintf(err, el, "fsids are nearly used up; refusing"); goto out; }
+    uint32_t nfsid = cs.maxfsid + 0x100000u, base = (uint32_t)((uint64_t)nfsid * MFS_FSID_HASH) & (m->inodes - 1), n = base, slot = 0, touched[64];
+    int nt = 0, found = 0;
+    for (uint32_t step = 0; step < m->inodes; step++, n = (n + 1) % m->inodes) {
+        tt_inode x;
+        if (tt_mfs_inode_by_num(m, n, &x)) { snprintf(err, el, "cannot read the inode table"); goto out; }
+        if (!x.fsid && !x.refcount) { found = 1; slot = n; break; }
+        if (!(x.flags & INODE_CHAINED)) { if (nt == 64) break; touched[nt++] = n; }
+    }
+    if (!found) { snprintf(err, el, "no free inode slot nearby (hash chain too long); refusing"); goto out; }
+    tt_inode fr;
+    tt_mfs_inode_by_num(m, slot, &fr);
+    uint8_t nr[512];
+    memcpy(nr, cs.tmpl.raw, 512);
+    memset(nr + 0x3c, 0, SMALL_MAX);
+    p32(nr, nfsid, le); p32(nr + 4, 1, le); p32(nr + 16, slot, le);
+    p32(nr + 24, (uint32_t)len, le); p32(nr + 32, 0, le); p32(nr + 36, (uint32_t)time(NULL), le);
+    nr[40] = 1;
+    p32(nr + 52, (cs.tmpl.flags & ~INODE_CHAINED) | (fr.flags & INODE_CHAINED), le);
+    p32(nr + 56, 0, le);
+    memcpy(nr + 0x3c, data, len);
+
+    /* the folder with the new entry */
+    uint8_t *nb = calloc(1, (size_t)dsize + adv + 4);
+    if (!nb) goto out;
+    memcpy(nb, buf, at);
+    p32(nb + at, nfsid, le);
+    nb[at + 4] = (uint8_t)elen; nb[at + 5] = 1;
+    memcpy(nb + at + 6, name, nl);
+    memcpy(nb + at + adv, buf + at, dsize - at);
+    uint32_t ndsize = dsize + adv;
+    if (le) { nb[0] = (uint8_t)ndsize; nb[1] = (uint8_t)(ndsize >> 8); } else { nb[0] = (uint8_t)(ndsize >> 8); nb[1] = (uint8_t)ndsize; }
+    nb[2] = buf[2]; nb[3] = buf[3];
+
+    /* write: chain flags, the new inode, the folder data, the folder's inode last */
+    for (int i = 0; i < nt; i++) {
+        tt_inode x;
+        uint8_t r[512];
+        tt_mfs_inode_by_num(m, touched[i], &x);
+        memcpy(r, x.raw, 512);
+        p32(r + 52, x.flags | INODE_CHAINED, le);
+        if (put_inode(m, touched[i], r)) { snprintf(err, el, "writing an inode failed"); free(nb); goto out; }
+    }
+    if (put_inode(m, slot, nr)) { snprintf(err, el, "writing the new inode failed"); free(nb); goto out; }
+    uint8_t dr[512];
+    memcpy(dr, din.raw, 512);
+    if (dembedded) { memcpy(dr + 0x3c, nb, ndsize); }
+    else if (poke_runs(m, &din, 0, nb, ndsize)) { snprintf(err, el, "writing the folder failed"); free(nb); goto out; }
+    uint32_t osz = din.size;
+    p32(dr + 24, osz == dsize || osz < ndsize ? ndsize : osz, le);
+    free(nb);
+    if (put_inode(m, dnum, dr)) { snprintf(err, el, "writing the folder inode failed"); goto out; }
+
+    /* read it back through the folder */
+    {
+        uint8_t *chk = malloc(len ? len : 1);
+        tt_inode ci;
+        int ok = chk && tt_mfs_resolve(m, path) == nfsid && !tt_mfs_inode(m, nfsid, &ci) && tt_inode_bytes(&ci) == len &&
+                 (len == 0 || tt_mfs_read(m, &ci, 0, chk, len) == (int64_t)len) && (len == 0 || !memcmp(chk, data, len));
+        free(chk);
+        if (!ok) { snprintf(err, el, "the new file did not read back correctly; restore your backup"); goto out; }
+    }
+    rc = 0;
+out:
+    free(buf);
+    return rc;
+}

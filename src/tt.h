@@ -148,6 +148,7 @@ int tt_mfs_expand_plan(tt_disk *d, tt_expand_plan *out);
 int tt_apm_add(tt_disk *d, const char *name, const char *type, uint64_t start, uint64_t sectors, char *err, size_t el); /* returns the new partition number */
 int tt_mfs_expand_apply(tt_disk *d, int dry, char *msg, size_t n);
 int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n);
+int tt_mfs_create(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el); /* EXPERIMENTAL: new small file (<= 452 bytes) in a folder */
 int tt_mfs_replace(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el); /* edit a file in place (must fit its allocation) */
 int tt_mfs_zone_rebuild_test(tt_mfs *m, char *msg, size_t n); /* decode free space, rebuild each zone map, compare */
 int tt_zone_map_bytes(uint64_t blocks, int is64);
@@ -229,6 +230,8 @@ int tt_vhd_footer(uint64_t size, uint8_t out[512]);
  * temporary image next to them, edited, and written as a NEW backup (out_backup, or "<name>-edited.<ext>" when NULL) so the
  * original is never overwritten. The edited file's path is copied to done_path. */
 int tt_edit_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el);
+/* Same, but creates a NEW small file (up to 452 bytes) at mfs_path instead of replacing one. Experimental. */
+int tt_create_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el);
 /* tiny settings file (~/.tivotool/settings, key=value); used for "don't show this warning again" */
 int tt_pref_get(const char *key, char *out, size_t n);   /* 1 when set */
 int tt_pref_set(const char *key, const char *val);       /* 0 on success; NULL val removes the key */

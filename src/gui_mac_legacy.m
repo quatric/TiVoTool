@@ -840,15 +840,23 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
 - (void)replaceFile:(id)s
 {
     TTNode *n = [self selected];
-    if (!img || !n || n->isDir || busy) return;
+    if (!img || busy) return;
+    /* a file selected: replace it; a folder (or nothing) selected: make a new file in it */
+    BOOL create = !n || n->isDir;
+    NSString *dirp = n ? n->path : @"/";
+    if (create && ![dirp hasPrefix:@"/MFS"]) {
+        alertBox(@"Pick a folder inside MFS", @"Select a folder under MFS (or a file to replace) first.");
+        return;
+    }
     char pv[16] = "";
     if (!(tt_pref_get("edit_warning", pv, sizeof pv) && !strcmp(pv, "off"))) {
-        int r = NSRunAlertPanel(@"Edit this image?", @"%@", @"Edit", @"Cancel", @"Edit, Don't Ask Again", utf8(TT_EDIT_WARNING));
+        int r = NSRunAlertPanel(create ? @"Create a new file in this image? (experimental)" : @"Edit this image?", @"%@", @"Edit", @"Cancel", @"Edit, Don't Ask Again",
+                                create ? [NSString stringWithFormat:@"%s\n\nNew files are limited to 452 bytes for now and have not been tried on a TiVo. Back up the drive first.", TT_EDIT_WARNING] : utf8(TT_EDIT_WARNING));
         if (r == NSAlertOtherReturn) tt_pref_set("edit_warning", "off");
         else if (r != NSAlertDefaultReturn) return;
     }
     NSOpenPanel *op = [NSOpenPanel openPanel];
-    [op setPrompt:@"Replace With This File"];
+    [op setPrompt:create ? @"Create From This File" : @"Replace With This File"];
     if ([op runModal] != NSOKButton || ![[op filenames] count]) return;
     NSString *file = [[op filenames] objectAtIndex:0];
     NSData *d = [NSData dataWithContentsOfFile:file];
@@ -856,22 +864,28 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
         alertBox(@"Cannot read the file", file);
         return;
     }
-    NSString *image = utf8(img->path), *mp = [[n->path copy] autorelease], *nm = [[n->name copy] autorelease];
+    NSString *newName = [file lastPathComponent];
+    if (create && [d length] > 452) {
+        alertBox(@"File too big", @"New files can hold at most 452 bytes for now.");
+        return;
+    }
+    NSString *image = utf8(img->path), *mp = create ? childPath(dirp, newName) : [[n->path copy] autorelease], *nm = create ? newName : [[n->name copy] autorelease];
     char err[300] = "", done[1100] = "";
     tt_image_close(img);
     img = NULL;
     [root release];
     root = nil;
     [tree reloadData];
-    int rc = tt_edit_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err);
+    int rc = create ? tt_create_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err)
+                    : tt_edit_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err);
     if (rc) {
         tt_sfx(TT_SFX_ERROR);
-        alertBox(@"Edit failed", utf8(err));
+        alertBox(create ? @"Create failed" : @"Edit failed", utf8(err));
         [self openPath:image];
         return;
     }
     [self openPath:utf8(done)];
-    [self setStatus:[NSString stringWithFormat:@"Replaced %@ (%lu bytes) in %s", nm, (unsigned long)[d length], done]];
+    [self setStatus:[NSString stringWithFormat:@"%@ %@ (%lu bytes) in %s", create ? @"Created" : @"Replaced", nm, (unsigned long)[d length], done]];
 }
 /* right-click menu: the row under the pointer becomes the selection first */
 - (void)menuNeedsUpdate:(NSMenu *)m
@@ -1119,7 +1133,7 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
     [fm addItemWithTitle:@"Extract All..." action:@selector(extractAll:) keyEquivalent:@""];
     [fm addItemWithTitle:@"Back Up..." action:@selector(backup:) keyEquivalent:@"b"];
     [fm addItemWithTitle:@"Restore..." action:@selector(restore:) keyEquivalent:@"r"];
-    [fm addItemWithTitle:@"Write File to MFS..." action:@selector(replaceFile:) keyEquivalent:@""];
+    [fm addItemWithTitle:@"Write File to MFS (replace, or new in a folder)..." action:@selector(replaceFile:) keyEquivalent:@""];
     [fm addItemWithTitle:@"TiVo Remote and Recordings..." action:@selector(tivoWindow:) keyEquivalent:@"t"];
     [fileItem setSubmenu:fm];
     [NSApp setMainMenu:bar_];
