@@ -90,8 +90,9 @@ for arch in ppc i386; do
   echo "== $arch: app"
   $CC $CFLAGS -c src/updater.c -o "$O/updater.o"
   $CC $CFLAGS -c src/updater_mac.m -o "$O/updater_mac.o"
+  $CC $CFLAGS -c src/priv_mac.c -o "$O/priv_mac.o"
   $CC $CFLAGS -c src/gui_mac_legacy.m -o "$O/gui_mac_legacy.o"
-  $CC $objs "$O/gui_mac_legacy.o" "$O/updater.o" "$O/updater_mac.o" "$O/libz.a" $FRAMEWORKS -framework Cocoa \
+  $CC $objs "$O/gui_mac_legacy.o" "$O/priv_mac.o" "$O/updater.o" "$O/updater_mac.o" "$O/libz.a" $FRAMEWORKS -framework Cocoa \
       $(libs_for $arch) -o "$O/TiVoTool"
 done
 

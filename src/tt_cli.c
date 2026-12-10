@@ -29,6 +29,8 @@ static const char *strcasestr(const char *h, const char *n)
 }
 #endif
 static volatile int g_stop;
+static int g_owner_set;
+static unsigned g_owner_uid, g_owner_gid;
 static void on_sig(int s) { (void)s; g_stop = 1; }
 
 static char g_bakerr[256];
@@ -225,6 +227,22 @@ static int cmd_get(int argc, char **argv)
     return rc ? 1 : 0;
 }
 
+#ifndef _WIN32
+#include <pthread.h>
+static void *watch_main(void *p) { char c; (void)p; if (read(0, &c, 1) >= 0) g_stop = 1; return NULL; }
+static void watch_stdin(void) { pthread_t t; if (!pthread_create(&t, NULL, watch_main, NULL)) pthread_detach(t); }
+#else
+static void watch_stdin(void) {}
+#endif
+/* a file made while running as root belongs to whoever asked */
+static void give_back(const char *path)
+{
+#ifndef _WIN32
+    if (g_owner_set && strncmp(path, "/dev/", 5)) (void)!chown(path, g_owner_uid, g_owner_gid);
+#else
+    (void)path;
+#endif
+}
 static int copy_opts(int argc, char **argv, int first, tt_copy_opts *o)
 {
     memset(o, 0, sizeof *o);
@@ -237,6 +255,8 @@ static int copy_opts(int argc, char **argv, int first, tt_copy_opts *o)
         else if (!strcmp(argv[i], "--no-swab")) o->swab_out = 0;
         else if (!strcmp(argv[i], "--yes")) o->force = 1;
         else if (!strcmp(argv[i], "--truncate")) o->truncate = 1;
+        else if (!strcmp(argv[i], "--watch-stdin")) watch_stdin();   /* used by the app: a line or EOF on stdin stops the job */
+        else if (!strcmp(argv[i], "--owner") && i + 1 < argc) g_owner_set = sscanf(argv[++i], "%u:%u", &g_owner_uid, &g_owner_gid) == 2;
         else if (!strcmp(argv[i], "-f") && i + 1 < argc) {
             i++;
             o->fmt = !strcmp(argv[i], "vhd") ? TT_OUT_VHD : !strcmp(argv[i], "tbk") ? TT_OUT_TBK : !strcmp(argv[i], "live") ? TT_OUT_LIVE : !strcmp(argv[i], "bak") ? TT_OUT_BAK : !strcmp(argv[i], "tbk3") ? TT_OUT_TBK3 : TT_OUT_RAW;
@@ -254,6 +274,7 @@ static int cmd_backup(int argc, char **argv)
     char e[256] = "";
     int rc = tt_backup(argv[0], argv[1], &o, e, sizeof e);
     if (rc) fprintf(stderr, "tivotool: backup failed: %s\n", e);
+    else give_back(argv[1]);
     return rc ? 1 : 0;
 }
 static int cmd_restore(int argc, char **argv)
@@ -264,6 +285,7 @@ static int cmd_restore(int argc, char **argv)
     char e[256] = "";
     int rc = tt_restore(argv[0], argv[1], &o, e, sizeof e);
     if (rc) fprintf(stderr, "tivotool: restore failed: %s\n", e);
+    else give_back(argv[1]);
     return rc ? 1 : 0;
 }
 

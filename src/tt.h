@@ -241,6 +241,11 @@ void tt_fmt_size(uint64_t n, char *out, size_t sz);
 /* Whole drives that can be backed up or restored onto (macOS: /dev/rdiskN, internal IDE/SATA ones too, but not a disk with a mounted volume). */
 typedef struct { char path[32]; char name[96]; uint64_t size; } tt_drive;
 int tt_list_drives(tt_drive *d, int max);
+/* macOS: raw drives need root. tt_priv_needed says so; tt_priv_copy asks for the administrator's password and runs the bundled
+ * tivotool-cli backup/restore with those rights (progress as pct/100; 0 ok, -2 cancelled, -1 error). */
+int tt_priv_needed(const char *a, const char *b);
+int tt_priv_copy(int restore, const char *src, const char *dst, int fmt, int truncate, volatile int *cancel,
+                 void (*progress)(void *, uint64_t, uint64_t), void *ud, char *err, size_t el);
 /* Ask the OS not to cache a big sequential file written by us (macOS), so a multi-GB backup does not swamp the machine. */
 void tt_src_nocache(tt_src *s);
 /* Discord Rich Presence + webhook (best effort, never fatal) */

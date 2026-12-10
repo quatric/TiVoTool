@@ -402,12 +402,17 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
         o.ud = (__bridge void *)self;
         o.cancel = &cancel;
         char err[256] = "";
-        int rc = restore ? tt_restore([src fileSystemRepresentation], [dst fileSystemRepresentation], &o, err, sizeof err)
+        int rc;
+        if (tt_priv_needed([src fileSystemRepresentation], [dst fileSystemRepresentation]))   /* a raw drive: ask for the administrator's password */
+            rc = tt_priv_copy(restore, [src fileSystemRepresentation], [dst fileSystemRepresentation], fmt, trunc, &cancel, progress_cb, (__bridge void *)self, err, sizeof err);
+        else
+            rc = restore ? tt_restore([src fileSystemRepresentation], [dst fileSystemRepresentation], &o, err, sizeof err)
                          : tt_backup([src fileSystemRepresentation], [dst fileSystemRepresentation], &o, err, sizeof err);
+        if (rc == -1 && !strcmp(err, "cancelled")) rc = -2;
         NSString *emsg = [NSString stringWithUTF8String:err];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (rc) [self alert:restore ? @"Restore failed" : @"Backup failed" text:emsg];
-            [self end:rc ? @"Failed." : (restore ? @"Restore complete." : @"Backup complete.") ok:rc == 0];
+            if (rc == -1) [self alert:restore ? @"Restore failed" : @"Backup failed" text:emsg];
+            [self end:rc == -2 ? @"Cancelled." : (rc ? @"Failed." : (restore ? @"Restore complete." : @"Backup complete.")) ok:rc == 0];
         });
     });
 }

@@ -938,10 +938,15 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total);
     o.ud = self;
     o.cancel = &cancel;
     char err[256] = "";
-    int rc = restore ? tt_restore([src fileSystemRepresentation], [dst fileSystemRepresentation], &o, err, sizeof err)
+    int rc;
+    if (tt_priv_needed([src fileSystemRepresentation], [dst fileSystemRepresentation])) /* a raw drive: ask for the administrator's password */
+        rc = tt_priv_copy(restore, [src fileSystemRepresentation], [dst fileSystemRepresentation], (int)o.fmt, o.truncate, &cancel, progress_cb, self, err, sizeof err);
+    else
+        rc = restore ? tt_restore([src fileSystemRepresentation], [dst fileSystemRepresentation], &o, err, sizeof err)
                      : tt_backup([src fileSystemRepresentation], [dst fileSystemRepresentation], &o, err, sizeof err);
+    if (rc == -1 && !strcmp(err, "cancelled")) rc = -2;
     [self performSelectorOnMainThread:@selector(jobDone:)
-                           withObject:[NSArray arrayWithObjects:[NSNumber numberWithInt:rc ? -1 : 0],
+                           withObject:[NSArray arrayWithObjects:[NSNumber numberWithInt:rc == -2 ? -2 : (rc ? -1 : 0)],
                                                                 restore ? @"Restore complete." : @"Backup complete.", @"Failed.",
                                                                 restore ? @"Restore failed" : @"Backup failed", utf8(err), nil]
                         waitUntilDone:NO];

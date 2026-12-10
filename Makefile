@@ -46,7 +46,7 @@ $(BUILD)/updater_mac.o: src/updater_mac.m src/updater.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 $(BUILD)/updater.o: src/updater.c src/updater.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(BUILD)/TiVoTool-gui: $(COREOBJ) $(BUILD)/gui_mac.o $(BUILD)/gui_mac_tivo.o $(BUILD)/updater.o $(BUILD)/updater_mac.o
+$(BUILD)/TiVoTool-gui: $(COREOBJ) $(BUILD)/gui_mac.o $(BUILD)/gui_mac_tivo.o $(BUILD)/updater.o $(BUILD)/updater_mac.o $(BUILD)/priv_mac.o
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -framework Cocoa -framework CoreFoundation -framework Security -o $@
 app: $(APP)
 $(APP): $(BUILD)/TiVoTool-gui $(BUILD)/tivotool resources/Info.plist resources/AppIcon.icns resources/tivo.bin resources/tivo-logo.png
