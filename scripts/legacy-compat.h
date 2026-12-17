@@ -8,7 +8,8 @@
 static inline size_t legacy_strnlen(const char *s, size_t n)
 {
     size_t i = 0;
-    while (i < n && s[i]) i++;
+    while (i < n && s[i])
+        i++;
     return i;
 }
 #define strnlen legacy_strnlen

@@ -32,27 +32,40 @@ int tt_priv_copy(int restore, const char *src, const char *dst, int fmt, int tru
 {
     char exe[1024], tool[1100];
     unsigned n = sizeof exe;
-    if (_NSGetExecutablePath(exe, &n)) { snprintf(err, el, "cannot find the program"); return -1; }
+    if (_NSGetExecutablePath(exe, &n)) {
+        snprintf(err, el, "cannot find the program");
+        return -1;
+    }
     char *s = strrchr(exe, '/');
     if (s) *s = 0;
     snprintf(tool, sizeof tool, "%s/tivotool-cli", exe);
-    if (access(tool, X_OK)) { snprintf(err, el, "the command line tool %s is missing", tool); return -1; }
+    if (access(tool, X_OK)) {
+        snprintf(err, el, "the command line tool %s is missing", tool);
+        return -1;
+    }
 
     AuthorizationRef auth = NULL;
-    if (AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment, kAuthorizationFlagDefaults, &auth) != errAuthorizationSuccess) {
+    if (AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment, kAuthorizationFlagDefaults, &auth) !=
+        errAuthorizationSuccess) {
         snprintf(err, el, "cannot ask for permission");
         return -1;
     }
     AuthorizationItem item = {kAuthorizationRightExecute, strlen(tool), tool, 0};
     AuthorizationRights rights = {1, &item};
-    OSStatus st = AuthorizationCopyRights(auth, &rights, kAuthorizationEmptyEnvironment,
-                                          kAuthorizationFlagInteractionAllowed | kAuthorizationFlagExtendRights | kAuthorizationFlagPreAuthorize, NULL);
+    OSStatus st = AuthorizationCopyRights(
+        auth, &rights, kAuthorizationEmptyEnvironment,
+        kAuthorizationFlagInteractionAllowed | kAuthorizationFlagExtendRights | kAuthorizationFlagPreAuthorize, NULL);
     if (st != errAuthorizationSuccess) {
         AuthorizationFree(auth, kAuthorizationFlagDefaults);
         snprintf(err, el, "Administrator permission was not given.");
         return st == errAuthorizationCanceled ? -2 : -1;
     }
-    const char *f = fmt == TT_OUT_VHD ? "vhd" : fmt == TT_OUT_TBK ? "tbk" : fmt == TT_OUT_TBK3 ? "tbk3" : fmt == TT_OUT_BAK ? "bak" : fmt == TT_OUT_LIVE ? "live" : "raw";
+    const char *f = fmt == TT_OUT_VHD    ? "vhd"
+                    : fmt == TT_OUT_TBK  ? "tbk"
+                    : fmt == TT_OUT_TBK3 ? "tbk3"
+                    : fmt == TT_OUT_BAK  ? "bak"
+                    : fmt == TT_OUT_LIVE ? "live"
+                                         : "raw";
     char owner[40];
     snprintf(owner, sizeof owner, "%u:%u", (unsigned)getuid(), (unsigned)getgid());
     /* sh runs the tool with stderr merged in, then reports its exit status */
@@ -102,20 +115,34 @@ int tt_priv_copy(int restore, const char *src, const char *dst, int fmt, int tru
         if (c == '%') {
             int pct = 0;
             size_t i = ll;
-            while (i > 0 && isdigit((unsigned char)line[i - 1])) i--;
-            if (i < ll) { line[ll] = 0; pct = atoi(line + i); if (progress) progress(ud, (uint64_t)pct, 100); }
+            while (i > 0 && isdigit((unsigned char)line[i - 1]))
+                i--;
+            if (i < ll) {
+                line[ll] = 0;
+                pct = atoi(line + i);
+                if (progress) progress(ud, (uint64_t)pct, 100);
+            }
             ll = 0;
         } else if (c == '\r' || c == '\n') {
             line[ll] = 0;
-            if (!strncmp(line, "TTEXIT:", 7)) exit_code = atoi(line + 7);
-            else if (ll) snprintf(last, sizeof last, "%s", line);
+            if (!strncmp(line, "TTEXIT:", 7))
+                exit_code = atoi(line + 7);
+            else if (ll)
+                snprintf(last, sizeof last, "%s", line);
             ll = 0;
-        } else if (ll < sizeof line - 1) line[ll++] = c;
+        } else if (ll < sizeof line - 1)
+            line[ll++] = c;
     }
     fclose(pipe);
     AuthorizationFree(auth, kAuthorizationFlagDefaults);
-    if (exit_code == 0) rc = 0;
-    else if (cancel && *cancel) { snprintf(err, el, "cancelled"); rc = -2; }
-    else { snprintf(err, el, "%s", last[0] ? last : "the tool stopped without saying why"); rc = -1; }
+    if (exit_code == 0)
+        rc = 0;
+    else if (cancel && *cancel) {
+        snprintf(err, el, "cancelled");
+        rc = -2;
+    } else {
+        snprintf(err, el, "%s", last[0] ? last : "the tool stopped without saying why");
+        rc = -1;
+    }
     return rc;
 }

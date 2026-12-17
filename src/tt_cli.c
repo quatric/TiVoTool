@@ -24,22 +24,32 @@ int tt_decrypt_main(int argc, char **argv);
 static const char *strcasestr(const char *h, const char *n)
 {
     size_t l = strlen(n);
-    for (; *h; h++) if (!strncasecmp(h, n, l)) return h;
+    for (; *h; h++)
+        if (!strncasecmp(h, n, l)) return h;
     return NULL;
 }
 #endif
 static volatile int g_stop;
 static int g_owner_set;
 static unsigned g_owner_uid, g_owner_gid;
-static void on_sig(int s) { (void)s; g_stop = 1; }
+static void on_sig(int s)
+{
+    (void)s;
+    g_stop = 1;
+}
 
 static char g_bakerr[256];
-static tt_disk *bakdisk(tt_bak *b) { g_bakerr[0] = 0; return tt_bak_restore_disk(b, g_bakerr, sizeof g_bakerr); }
+static tt_disk *bakdisk(tt_bak *b)
+{
+    g_bakerr[0] = 0;
+    return tt_bak_restore_disk(b, g_bakerr, sizeof g_bakerr);
+}
 
 static void usage(void)
 {
     fputs(
-        TT_NAME " " TT_VERSION " - TiVo disk, MFS and backup tool\n\n"
+        TT_NAME
+        " " TT_VERSION " - TiVo disk, MFS and backup tool\n\n"
         "usage: tivotool <command> [options]\n\n"
         "  info <image>                      partitions, MFS and ext summary\n"
         "  ls <image> [path]                 list files (paths start with /MFS or /<n>-<partition>)\n"
@@ -95,7 +105,10 @@ static tt_image *open_img(const char *p)
 
 static int cmd_info(int argc, char **argv)
 {
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
     printf("%s\n%s\n%s%s\n", im->path, im->info, im->osver, im->osver[0] ? "\n" : "");
@@ -106,13 +119,16 @@ static int cmd_info(int argc, char **argv)
             char sz[32];
             tt_fmt_size(d->parts[i].sectors * 512, sz, sizeof sz);
             printf("%2d  %-28s %-20s %12llu %12llu  %s (%s)\n", d->parts[i].num, d->parts[i].name, d->parts[i].type,
-                   (unsigned long long)d->parts[i].start, (unsigned long long)d->parts[i].sectors, tt_part_kind(&d->parts[i]), sz);
+                   (unsigned long long)d->parts[i].start, (unsigned long long)d->parts[i].sectors,
+                   tt_part_kind(&d->parts[i]), sz);
         }
     }
-    tt_dirent *top; int n;
+    tt_dirent *top;
+    int n;
     if (!im->root->readdir(im->root, "/", &top, &n)) {
         printf("\nmounted:");
-        for (int i = 0; i < n; i++) printf(" /%s", top[i].name);
+        for (int i = 0; i < n; i++)
+            printf(" /%s", top[i].name);
         printf("\n");
         tt_dirents_free(top);
     }
@@ -121,7 +137,8 @@ static int cmd_info(int argc, char **argv)
         tt_mfs *m = tt_mfs_open(im->disk, e, sizeof e);
         if (m) {
             const char *z[] = {"inode", "application", "media"};
-            printf("\nMFS: %s, %s endian, volumes: %s\n", tt_mfs_is64(m) ? "64-bit" : "32-bit", tt_mfs_lsb(m) ? "little" : "big", tt_mfs_volumes(m));
+            printf("\nMFS: %s, %s endian, volumes: %s\n", tt_mfs_is64(m) ? "64-bit" : "32-bit",
+                   tt_mfs_lsb(m) ? "little" : "big", tt_mfs_volumes(m));
             for (int t = 0; t < 3; t++) {
                 char a[32], b[32];
                 tt_fmt_size(tt_mfs_sectors(m, t) * 512, a, sizeof a);
@@ -137,17 +154,29 @@ static int cmd_info(int argc, char **argv)
 
 static int cmd_ls(int argc, char **argv)
 {
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
     const char *path = argc > 1 ? argv[1] : "/";
-    tt_dirent *d; int n;
-    if (im->root->readdir(im->root, path, &d, &n)) { fprintf(stderr, "tivotool: cannot list %s\n", path); tt_image_close(im); return 1; }
+    tt_dirent *d;
+    int n;
+    if (im->root->readdir(im->root, path, &d, &n)) {
+        fprintf(stderr, "tivotool: cannot list %s\n", path);
+        tt_image_close(im);
+        return 1;
+    }
     for (int i = 0; i < n; i++) {
         char sz[32], when[32] = "-";
         tt_fmt_size(d[i].size, sz, sizeof sz);
-        if (d[i].mtime) { time_t t = d[i].mtime; strftime(when, sizeof when, "%Y-%m-%d %H:%M", gmtime(&t)); }
-        printf("%c %10s  %s  %s%s\n", d[i].is_dir ? 'd' : '-', d[i].is_dir ? "" : sz, when, d[i].name, d[i].is_dir ? "/" : "");
+        if (d[i].mtime) {
+            time_t t = d[i].mtime;
+            strftime(when, sizeof when, "%Y-%m-%d %H:%M", gmtime(&t));
+        }
+        printf("%c %10s  %s  %s%s\n", d[i].is_dir ? 'd' : '-', d[i].is_dir ? "" : sz, when, d[i].name,
+               d[i].is_dir ? "/" : "");
     }
     tt_dirents_free(d);
     tt_image_close(im);
@@ -160,9 +189,15 @@ static int copy_file(tt_image *im, const char *path, FILE *out, uint64_t size)
     uint64_t off = 0;
     while (off < size || size == 0) {
         int64_t r = im->root->read(im->root, path, off, buf, 1 << 20);
-        if (r < 0) { free(buf); return -1; }
+        if (r < 0) {
+            free(buf);
+            return -1;
+        }
         if (r == 0) break;
-        if (fwrite(buf, 1, (size_t)r, out) != (size_t)r) { free(buf); return -1; }
+        if (fwrite(buf, 1, (size_t)r, out) != (size_t)r) {
+            free(buf);
+            return -1;
+        }
         off += (uint64_t)r;
         if (g_stop) break;
     }
@@ -172,11 +207,18 @@ static int copy_file(tt_image *im, const char *path, FILE *out, uint64_t size)
 
 static int cmd_cat(int argc, char **argv)
 {
-    if (argc < 2) { usage(); return 2; }
+    if (argc < 2) {
+        usage();
+        return 2;
+    }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
     tt_dirent st;
-    if (im->root->stat(im->root, argv[1], &st)) { fprintf(stderr, "tivotool: %s: not found\n", argv[1]); tt_image_close(im); return 1; }
+    if (im->root->stat(im->root, argv[1], &st)) {
+        fprintf(stderr, "tivotool: %s: not found\n", argv[1]);
+        tt_image_close(im);
+        return 1;
+    }
     int rc = copy_file(im, argv[1], stdout, st.size);
     tt_image_close(im);
     return rc ? 1 : 0;
@@ -195,14 +237,18 @@ static int get_tree(tt_image *im, const char *path, const char *out)
     if (im->root->stat(im->root, path, &st)) return -1;
     if (!st.is_dir) {
         FILE *f = fopen(out, "wb");
-        if (!f) { fprintf(stderr, "tivotool: cannot create %s\n", out); return -1; }
+        if (!f) {
+            fprintf(stderr, "tivotool: cannot create %s\n", out);
+            return -1;
+        }
         fprintf(stderr, "%s\n", path);
         int rc = copy_file(im, path, f, st.size);
         fclose(f);
         return rc;
     }
     MKDIR(out);
-    tt_dirent *d; int n;
+    tt_dirent *d;
+    int n;
     if (im->root->readdir(im->root, path, &d, &n)) return -1;
     int rc = 0;
     for (int i = 0; i < n && !g_stop; i++) {
@@ -217,7 +263,10 @@ static int get_tree(tt_image *im, const char *path, const char *out)
 
 static int cmd_get(int argc, char **argv)
 {
-    if (argc < 2) { usage(); return 2; }
+    if (argc < 2) {
+        usage();
+        return 2;
+    }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
     const char *base = strrchr(argv[1], '/');
@@ -229,8 +278,18 @@ static int cmd_get(int argc, char **argv)
 
 #ifndef _WIN32
 #include <pthread.h>
-static void *watch_main(void *p) { char c; (void)p; if (read(0, &c, 1) >= 0) g_stop = 1; return NULL; }
-static void watch_stdin(void) { pthread_t t; if (!pthread_create(&t, NULL, watch_main, NULL)) pthread_detach(t); }
+static void *watch_main(void *p)
+{
+    char c;
+    (void)p;
+    if (read(0, &c, 1) >= 0) g_stop = 1;
+    return NULL;
+}
+static void watch_stdin(void)
+{
+    pthread_t t;
+    if (!pthread_create(&t, NULL, watch_main, NULL)) pthread_detach(t);
+}
 #else
 static void watch_stdin(void) {}
 #endif
@@ -251,41 +310,66 @@ static int copy_opts(int argc, char **argv, int first, tt_copy_opts *o)
     o->progress = prog;
     o->cancel = &g_stop;
     for (int i = first; i < argc; i++) {
-        if (!strcmp(argv[i], "--swab")) o->swab_out = 1;
-        else if (!strcmp(argv[i], "--no-swab")) o->swab_out = 0;
-        else if (!strcmp(argv[i], "--yes")) o->force = 1;
-        else if (!strcmp(argv[i], "--truncate")) o->truncate = 1;
-        else if (!strcmp(argv[i], "--watch-stdin")) watch_stdin();   /* used by the app: a line or EOF on stdin stops the job */
-        else if (!strcmp(argv[i], "--owner") && i + 1 < argc) g_owner_set = sscanf(argv[++i], "%u:%u", &g_owner_uid, &g_owner_gid) == 2;
+        if (!strcmp(argv[i], "--swab"))
+            o->swab_out = 1;
+        else if (!strcmp(argv[i], "--no-swab"))
+            o->swab_out = 0;
+        else if (!strcmp(argv[i], "--yes"))
+            o->force = 1;
+        else if (!strcmp(argv[i], "--truncate"))
+            o->truncate = 1;
+        else if (!strcmp(argv[i], "--watch-stdin"))
+            watch_stdin(); /* used by the app: a line or EOF on stdin stops the job */
+        else if (!strcmp(argv[i], "--owner") && i + 1 < argc)
+            g_owner_set = sscanf(argv[++i], "%u:%u", &g_owner_uid, &g_owner_gid) == 2;
         else if (!strcmp(argv[i], "-f") && i + 1 < argc) {
             i++;
-            o->fmt = !strcmp(argv[i], "vhd") ? TT_OUT_VHD : !strcmp(argv[i], "tbk") ? TT_OUT_TBK : !strcmp(argv[i], "live") ? TT_OUT_LIVE : !strcmp(argv[i], "bak") ? TT_OUT_BAK : !strcmp(argv[i], "tbk3") ? TT_OUT_TBK3 : TT_OUT_RAW;
-        } else if (!strcmp(argv[i], "-z") && i + 1 < argc) o->level = atoi(argv[++i]);
-        else { fprintf(stderr, "tivotool: unknown option %s\n", argv[i]); return -1; }
+            o->fmt = !strcmp(argv[i], "vhd")    ? TT_OUT_VHD
+                     : !strcmp(argv[i], "tbk")  ? TT_OUT_TBK
+                     : !strcmp(argv[i], "live") ? TT_OUT_LIVE
+                     : !strcmp(argv[i], "bak")  ? TT_OUT_BAK
+                     : !strcmp(argv[i], "tbk3") ? TT_OUT_TBK3
+                                                : TT_OUT_RAW;
+        } else if (!strcmp(argv[i], "-z") && i + 1 < argc)
+            o->level = atoi(argv[++i]);
+        else {
+            fprintf(stderr, "tivotool: unknown option %s\n", argv[i]);
+            return -1;
+        }
     }
     return 0;
 }
 
 static int cmd_backup(int argc, char **argv)
 {
-    if (argc < 2) { usage(); return 2; }
+    if (argc < 2) {
+        usage();
+        return 2;
+    }
     tt_copy_opts o;
     if (copy_opts(argc, argv, 2, &o)) return 2;
     char e[256] = "";
     int rc = tt_backup(argv[0], argv[1], &o, e, sizeof e);
-    if (rc) fprintf(stderr, "tivotool: backup failed: %s\n", e);
-    else give_back(argv[1]);
+    if (rc)
+        fprintf(stderr, "tivotool: backup failed: %s\n", e);
+    else
+        give_back(argv[1]);
     return rc ? 1 : 0;
 }
 static int cmd_restore(int argc, char **argv)
 {
-    if (argc < 2) { usage(); return 2; }
+    if (argc < 2) {
+        usage();
+        return 2;
+    }
     tt_copy_opts o;
     if (copy_opts(argc, argv, 2, &o)) return 2;
     char e[256] = "";
     int rc = tt_restore(argv[0], argv[1], &o, e, sizeof e);
-    if (rc) fprintf(stderr, "tivotool: restore failed: %s\n", e);
-    else give_back(argv[1]);
+    if (rc)
+        fprintf(stderr, "tivotool: restore failed: %s\n", e);
+    else
+        give_back(argv[1]);
     return rc ? 1 : 0;
 }
 
@@ -293,20 +377,31 @@ static int cmd_mfsexpand(int argc, char **argv)
 {
     /* mfsexpand <disk> [--apply]            use the free space after the last partition
      * mfsadd    <disk> <app#> <media#> [--apply]   add two existing MFS partitions to the volume set */
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     int apply = 0, nums[2], nn = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--apply")) apply = 1;
-        else if (nn < 2 && argv[i][0] >= '0' && argv[i][0] <= '9') nums[nn++] = atoi(argv[i]);
+        if (!strcmp(argv[i], "--apply"))
+            apply = 1;
+        else if (nn < 2 && argv[i][0] >= '0' && argv[i][0] <= '9')
+            nums[nn++] = atoi(argv[i]);
     }
     char e[256] = "";
     tt_disk *d = tt_disk_open(argv[0], apply, NULL, e, sizeof e);
-    if (!d) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+    if (!d) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
     int rc;
-    if (nn == 2) rc = tt_mfs_add_pair(d, nums[0], nums[1], 0, !apply, e, sizeof e);
-    else rc = tt_mfs_expand_apply(d, !apply, e, sizeof e);
+    if (nn == 2)
+        rc = tt_mfs_add_pair(d, nums[0], nums[1], 0, !apply, e, sizeof e);
+    else
+        rc = tt_mfs_expand_apply(d, !apply, e, sizeof e);
     printf("%s\n", e);
-    if (!rc && !apply) printf("dry run only: nothing was written. Re-run with --apply to change the disk (back it up first).\n");
+    if (!rc && !apply)
+        printf("dry run only: nothing was written. Re-run with --apply to change the disk (back it up first).\n");
     tt_disk_close(d);
     return rc ? 1 : 0;
 }
@@ -314,47 +409,93 @@ static int cmd_mfsexpand(int argc, char **argv)
 static int cmd_put(int argc, char **argv)
 {
     /* put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--out new-backup]: replace an MFS file's contents */
-    const char *pos[3]; int np = 0, yes = 0, create = 0; const char *out = NULL;
+    const char *pos[3];
+    int np = 0, yes = 0, create = 0;
+    const char *out = NULL;
     for (int i = 0; i < argc; i++) {
-        if (!strcmp(argv[i], "--yes")) yes = 1;
-        else if (!strcmp(argv[i], "--new")) create = 1;
-        else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
-        else if (np < 3) pos[np++] = argv[i];
+        if (!strcmp(argv[i], "--yes"))
+            yes = 1;
+        else if (!strcmp(argv[i], "--new"))
+            create = 1;
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc)
+            out = argv[++i];
+        else if (np < 3)
+            pos[np++] = argv[i];
     }
-    if (np < 3) { fprintf(stderr, "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--new] [--out edited-backup]\n"); return 2; }
+    if (np < 3) {
+        fprintf(
+            stderr,
+            "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--new] [--out edited-backup]\n");
+        return 2;
+    }
     char pref[16] = "";
     if (!yes && !(tt_pref_get("edit_warning", pref, sizeof pref) && !strcmp(pref, "off"))) {
         fprintf(stderr, "%s [y/N] ", TT_EDIT_WARNING);
         char a[16] = "";
-        if (!fgets(a, sizeof a, stdin) || (a[0] != 'y' && a[0] != 'Y')) { fprintf(stderr, "tivotool: not changed\n"); return 1; }
+        if (!fgets(a, sizeof a, stdin) || (a[0] != 'y' && a[0] != 'Y')) {
+            fprintf(stderr, "tivotool: not changed\n");
+            return 1;
+        }
     }
     FILE *f = fopen(pos[2], "rb");
-    if (!f) { fprintf(stderr, "tivotool: cannot open %s\n", pos[2]); return 1; }
-    fseek(f, 0, SEEK_END); long l = ftell(f); fseek(f, 0, SEEK_SET);
+    if (!f) {
+        fprintf(stderr, "tivotool: cannot open %s\n", pos[2]);
+        return 1;
+    }
+    fseek(f, 0, SEEK_END);
+    long l = ftell(f);
+    fseek(f, 0, SEEK_SET);
     uint8_t *d = malloc(l > 0 ? (size_t)l : 1);
-    if (!d || (l > 0 && fread(d, 1, (size_t)l, f) != (size_t)l)) { fclose(f); free(d); fprintf(stderr, "tivotool: cannot read %s\n", pos[2]); return 1; }
+    if (!d || (l > 0 && fread(d, 1, (size_t)l, f) != (size_t)l)) {
+        fclose(f);
+        free(d);
+        fprintf(stderr, "tivotool: cannot read %s\n", pos[2]);
+        return 1;
+    }
     fclose(f);
     char e[300] = "", done[1100] = "";
-    int rc = create ? tt_create_file(pos[0], pos[1], d, (size_t)l, out, done, sizeof done, e, sizeof e) : tt_edit_file(pos[0], pos[1], d, (size_t)l, out, done, sizeof done, e, sizeof e);
+    int rc = create ? tt_create_file(pos[0], pos[1], d, (size_t)l, out, done, sizeof done, e, sizeof e)
+                    : tt_edit_file(pos[0], pos[1], d, (size_t)l, out, done, sizeof done, e, sizeof e);
     free(d);
-    if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+    if (rc) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
     printf("%s %s (%ld bytes) in %s\n", create ? "created" : "replaced", pos[1], l, done);
     return 0;
 }
 
 static int cmd_verify(int argc, char **argv)
 {
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
     tt_disk *d = im->disk ? im->disk : (im->bak ? bakdisk(im->bak) : NULL);
     char e[256] = "", msg[1024] = "";
-    if (!d) { fprintf(stderr, "tivotool: no disk layout to check%s%s\n", g_bakerr[0] ? ": " : "", g_bakerr); tt_image_close(im); return 1; }
+    if (!d) {
+        fprintf(stderr, "tivotool: no disk layout to check%s%s\n", g_bakerr[0] ? ": " : "", g_bakerr);
+        tt_image_close(im);
+        return 1;
+    }
     tt_mfs *m = tt_mfs_open(d, e, sizeof e);
-    if (!m) { fprintf(stderr, "tivotool: %s\n", e); tt_image_close(im); return 1; }
+    if (!m) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        tt_image_close(im);
+        return 1;
+    }
     int bad = tt_mfs_verify(m, msg, sizeof msg);
     printf("%s\n", msg);
-    if (argc > 1 && !strcmp(argv[1], "--zones")) { int b2 = tt_mfs_zone_selftest(m, msg, sizeof msg); printf("%s\n", msg); if (b2 > 0) bad = b2; b2 = tt_mfs_zone_rebuild_test(m, msg, sizeof msg); printf("%s\n", msg); if (b2 > 0) bad = b2; }
+    if (argc > 1 && !strcmp(argv[1], "--zones")) {
+        int b2 = tt_mfs_zone_selftest(m, msg, sizeof msg);
+        printf("%s\n", msg);
+        if (b2 > 0) bad = b2;
+        b2 = tt_mfs_zone_rebuild_test(m, msg, sizeof msg);
+        printf("%s\n", msg);
+        if (b2 > 0) bad = b2;
+    }
     tt_mfs_close(m);
     tt_image_close(im);
     return bad ? 1 : 0;
@@ -374,7 +515,10 @@ static int title_cb(const tt_inode *in, void *ud)
 
 static int cmd_osver(int argc, char **argv)
 {
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
     tt_osver v[16];
@@ -385,7 +529,8 @@ static int cmd_osver(int argc, char **argv)
     for (int i = 0; i < n; i++) {
         printf("%s%s  %s", v[i].version, v[i].active ? "  [active]" : "", v[i].source);
         if (v[i].model[0]) printf("  model TCD%s", v[i].model);
-        if (v[i].platform) printf("  platform %d (%s)", v[i].platform, v[i].platform == 1 ? "Series 1" : "Series 2 or later");
+        if (v[i].platform)
+            printf("  platform %d (%s)", v[i].platform, v[i].platform == 1 ? "Series 1" : "Series 2 or later");
         if (v[i].full[0]) printf("  %s", v[i].full);
         if (v[i].build[0]) printf("\n    build: %s", v[i].build);
         printf("\n");
@@ -395,13 +540,20 @@ static int cmd_osver(int argc, char **argv)
 }
 static int cmd_titles(int argc, char **argv)
 {
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
     tt_disk *d = im->disk ? im->disk : (im->bak ? bakdisk(im->bak) : NULL);
     char e[256] = "";
     tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
-    if (!m) { fprintf(stderr, "tivotool: %s\n", d ? e : "no disk layout"); tt_image_close(im); return 1; }
+    if (!m) {
+        fprintf(stderr, "tivotool: %s\n", d ? e : "no disk layout");
+        tt_image_close(im);
+        return 1;
+    }
     tt_mfs_foreach_inode(m, title_cb, m);
     tt_mfs_close(m);
     tt_image_close(im);
@@ -412,7 +564,10 @@ static int cmd_titles(int argc, char **argv)
 static int read_mak(char *mak, size_t n)
 {
     const char *e = getenv("TIVO_MAK");
-    if (e && *e) { snprintf(mak, n, "%s", e); return 0; }
+    if (e && *e) {
+        snprintf(mak, n, "%s", e);
+        return 0;
+    }
     const char *h = getenv("HOME");
 #ifdef _WIN32
     if (!h) h = getenv("USERPROFILE");
@@ -421,7 +576,10 @@ static int read_mak(char *mak, size_t n)
     snprintf(p, sizeof p, "%s/.tivodecode_mak", h ? h : ".");
     FILE *f = fopen(p, "r");
     if (!f) return -1;
-    if (!fgets(mak, (int)n, f)) { fclose(f); return -1; }
+    if (!fgets(mak, (int)n, f)) {
+        fclose(f);
+        return -1;
+    }
     fclose(f);
     mak[strcspn(mak, "\r\n \t")] = 0;
     return mak[0] ? 0 : -1;
@@ -429,134 +587,258 @@ static int read_mak(char *mak, size_t n)
 
 static int cmd_tivo(int argc, char **argv)
 {
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     const char *sub = argv[0];
-    argc--; argv++;
+    argc--;
+    argv++;
     char mak[64] = "", e[400] = "", certp[512] = "";
     int delay = 150, rpc = 0, ts = 0, port = 7288;
     const char *decrypt_out = NULL, *name = NULL, *pos[16];
     int np = 0, secs = 4;
     for (int i = 0; i < argc; i++) {
-        if (!strcmp(argv[i], "--mak") && i + 1 < argc) snprintf(mak, sizeof mak, "%s", argv[++i]);
-        else if (!strcmp(argv[i], "--cert") && i + 1 < argc) snprintf(certp, sizeof certp, "%s", argv[++i]);
-        else if (!strcmp(argv[i], "--delay") && i + 1 < argc) delay = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--rpc")) rpc = 1;
-        else if (!strcmp(argv[i], "--ts")) ts = 1;
-        else if (!strcmp(argv[i], "--decrypt") && i + 1 < argc) decrypt_out = argv[++i];
-        else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
-        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) secs = atoi(argv[++i]);
-        else if (np < 16) pos[np++] = argv[i];
+        if (!strcmp(argv[i], "--mak") && i + 1 < argc)
+            snprintf(mak, sizeof mak, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--cert") && i + 1 < argc)
+            snprintf(certp, sizeof certp, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--delay") && i + 1 < argc)
+            delay = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--rpc"))
+            rpc = 1;
+        else if (!strcmp(argv[i], "--ts"))
+            ts = 1;
+        else if (!strcmp(argv[i], "--decrypt") && i + 1 < argc)
+            decrypt_out = argv[++i];
+        else if (!strcmp(argv[i], "--port") && i + 1 < argc)
+            port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--name") && i + 1 < argc)
+            name = argv[++i];
+        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc)
+            secs = atoi(argv[++i]);
+        else if (np < 16)
+            pos[np++] = argv[i];
     }
     if (!strcmp(sub, "discover")) {
         tt_tivo t[16];
         int n = tt_tivo_discover(t, 16, secs * 1000);
-        if (n <= 0) { puts("no TiVo answered (mDNS can be blocked by Wi-Fi isolation or a firewall; try the address from the TiVo's network settings)"); return 1; }
-        for (int i = 0; i < n; i++) printf("%-16s %-24s %-14s %s\n", t[i].ip, t[i].name, t[i].platform, t[i].tsn);
+        if (n <= 0) {
+            puts(
+                "no TiVo answered (mDNS can be blocked by Wi-Fi isolation or a firewall; try the address from the TiVo's network settings)");
+            return 1;
+        }
+        for (int i = 0; i < n; i++)
+            printf("%-16s %-24s %-14s %s\n", t[i].ip, t[i].name, t[i].platform, t[i].tsn);
         return 0;
     }
     if (!strcmp(sub, "remote")) {
-        if (np < 2) { fprintf(stderr, "usage: tivotool tivo remote <ip> <key>...\nkeys: %s\n", tt_tivo_key_list()); return 2; }
+        if (np < 2) {
+            fprintf(stderr, "usage: tivotool tivo remote <ip> <key>...\nkeys: %s\n", tt_tivo_key_list());
+            return 2;
+        }
         int rc;
         if (rpc) {
             if (!mak[0]) read_mak(mak, sizeof mak);
-            if (!mak[0]) { fprintf(stderr, "tivotool: --rpc needs the Media Access Key (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n"); return 2; }
+            if (!mak[0]) {
+                fprintf(stderr, "tivotool: --rpc needs the Media Access Key (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n");
+                return 2;
+            }
             rc = tt_tivo_remote_rpc(pos[0], mak, certp[0] ? certp : NULL, pos + 1, np - 1, delay, e, sizeof e);
-        } else rc = tt_tivo_remote_legacy(pos[0], pos + 1, np - 1, delay, e, sizeof e);
-        if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        } else
+            rc = tt_tivo_remote_legacy(pos[0], pos + 1, np - 1, delay, e, sizeof e);
+        if (rc) {
+            fprintf(stderr, "tivotool: %s\n", e);
+            return 1;
+        }
         return 0;
     }
-    if (!strcmp(sub, "status")) {   /* tivotool tivo status <TSN> */
-        if (np < 1) { fprintf(stderr, "usage: tivotool tivo status <TSN>   (the service number on the back of the TiVo)\n"); return 2; }
+    if (!strcmp(sub, "status")) { /* tivotool tivo status <TSN> */
+        if (np < 1) {
+            fprintf(stderr, "usage: tivotool tivo status <TSN>   (the service number on the back of the TiVo)\n");
+            return 2;
+        }
         char st[300];
-        if (tt_tivo_status(pos[0], st, sizeof st, e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        if (tt_tivo_status(pos[0], st, sizeof st, e, sizeof e)) {
+            fprintf(stderr, "tivotool: %s\n", e);
+            return 1;
+        }
         printf("%s\n", st);
         return 0;
     }
     if (!strcmp(sub, "nowplaying") || !strcmp(sub, "pull")) {
-        if (np < 1) { usage(); return 2; }
+        if (np < 1) {
+            usage();
+            return 2;
+        }
         if (!mak[0]) read_mak(mak, sizeof mak);
-        if (!mak[0]) { fprintf(stderr, "tivotool: the Media Access Key is needed (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n"); return 2; }
-        tt_np_item *it; int n;
-        if (tt_tivo_nowplaying(pos[0], mak, &it, &n, e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        if (!mak[0]) {
+            fprintf(stderr, "tivotool: the Media Access Key is needed (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n");
+            return 2;
+        }
+        tt_np_item *it;
+        int n;
+        if (tt_tivo_nowplaying(pos[0], mak, &it, &n, e, sizeof e)) {
+            fprintf(stderr, "tivotool: %s\n", e);
+            return 1;
+        }
         if (!strcmp(sub, "nowplaying")) {
             for (int i = 0; i < n; i++) {
-                char sz[32]; tt_fmt_size(it[i].size, sz, sizeof sz);
-                printf("%3d  %-16s %9s %3u min  %s%s%s%s%s\n", i + 1, it[i].date, sz, it[i].secs / 60, it[i].title, it[i].episode[0] ? " - " : "", it[i].episode,
-                       it[i].in_progress ? "  [recording]" : "", it[i].protected_ ? "  [copy protected]" : "");
+                char sz[32];
+                tt_fmt_size(it[i].size, sz, sizeof sz);
+                printf("%3d  %-16s %9s %3u min  %s%s%s%s%s\n", i + 1, it[i].date, sz, it[i].secs / 60, it[i].title,
+                       it[i].episode[0] ? " - " : "", it[i].episode, it[i].in_progress ? "  [recording]" : "",
+                       it[i].protected_ ? "  [copy protected]" : "");
             }
             free(it);
             return 0;
         }
-        if (np < 3) { fprintf(stderr, "usage: tivotool tivo pull <ip> <number|text|all> <out file or folder>\n"); free(it); return 2; }
-        if (!strcmp(pos[1], "all")) { /* every finished recording into the folder pos[2], skipping files already there */
+        if (np < 3) {
+            fprintf(stderr, "usage: tivotool tivo pull <ip> <number|text|all> <out file or folder>\n");
+            free(it);
+            return 2;
+        }
+        if (!strcmp(pos[1],
+                    "all")) { /* every finished recording into the folder pos[2], skipping files already there */
             int bad = 0;
             for (int i = 0; i < n; i++) {
                 if (it[i].in_progress) continue;
                 char fn[900], nm[300];
-                tt_np_filename(&it[i], decrypt_out ? ".mpg" : ".TiVo", nm, sizeof nm);   /* --decrypt: extract to plain .mpg */
+                tt_np_filename(&it[i], decrypt_out ? ".mpg" : ".TiVo", nm,
+                               sizeof nm); /* --decrypt: extract to plain .mpg */
                 snprintf(fn, sizeof fn, "%s/%s", pos[2], nm);
                 FILE *ex = fopen(fn, "rb");
-                if (ex) { fclose(ex); fprintf(stderr, "have %s\n", nm); continue; }
+                if (ex) {
+                    fclose(ex);
+                    fprintf(stderr, "have %s\n", nm);
+                    continue;
+                }
                 fprintf(stderr, "%s %d/%d: %s\n", decrypt_out ? "extracting" : "downloading", i + 1, n, nm);
-                int r2 = decrypt_out ? tt_tivo_extract(pos[0], mak, it[i].url, fn, e, sizeof e) : tt_tivo_download(pos[0], mak, it[i].url, fn, ts, e, sizeof e);
-                if (r2) { fprintf(stderr, "tivotool: %s\n", e); remove(fn); bad++; }
+                int r2 = decrypt_out ? tt_tivo_extract(pos[0], mak, it[i].url, fn, e, sizeof e)
+                                     : tt_tivo_download(pos[0], mak, it[i].url, fn, ts, e, sizeof e);
+                if (r2) {
+                    fprintf(stderr, "tivotool: %s\n", e);
+                    remove(fn);
+                    bad++;
+                }
             }
             free(it);
             return bad ? 1 : 0;
         }
         int pick = -1;
-        if (atoi(pos[1]) > 0 && atoi(pos[1]) <= n) pick = atoi(pos[1]) - 1;
-        else for (int i = 0; i < n && pick < 0; i++) if (strcasestr(it[i].title, pos[1]) || strcasestr(it[i].episode, pos[1])) pick = i;
-        if (pick < 0) { fprintf(stderr, "tivotool: nothing on the TiVo matches '%s'\n", pos[1]); free(it); return 1; }
+        if (atoi(pos[1]) > 0 && atoi(pos[1]) <= n)
+            pick = atoi(pos[1]) - 1;
+        else
+            for (int i = 0; i < n && pick < 0; i++)
+                if (strcasestr(it[i].title, pos[1]) || strcasestr(it[i].episode, pos[1])) pick = i;
+        if (pick < 0) {
+            fprintf(stderr, "tivotool: nothing on the TiVo matches '%s'\n", pos[1]);
+            free(it);
+            return 1;
+        }
         fprintf(stderr, "downloading: %s%s%s\n", it[pick].title, it[pick].episode[0] ? " - " : "", it[pick].episode);
         int rc = tt_tivo_download(pos[0], mak, it[pick].url, pos[2], ts, e, sizeof e);
         free(it);
-        if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        if (rc) {
+            fprintf(stderr, "tivotool: %s\n", e);
+            return 1;
+        }
         if (decrypt_out) {
             char *a[] = {(char *)pos[2], (char *)decrypt_out, "--mak", mak};
             return tt_decrypt_main(4, a);
         }
         return 0;
     }
-    if (!strcmp(sub, "rpc") || !strcmp(sub, "todo") || !strcmp(sub, "seasonpasses") || !strcmp(sub, "delete") || !strcmp(sub, "undelete")) {
+    if (!strcmp(sub, "rpc") || !strcmp(sub, "todo") || !strcmp(sub, "seasonpasses") || !strcmp(sub, "delete") ||
+        !strcmp(sub, "undelete")) {
         /* kmttg-style account and recording management over MindRPC (TLS 1413) */
-        if (np < 1) { usage(); return 2; }
+        if (np < 1) {
+            usage();
+            return 2;
+        }
         if (!mak[0]) read_mak(mak, sizeof mak);
-        if (!mak[0]) { fprintf(stderr, "tivotool: the Media Access Key is needed (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n"); return 2; }
-        const char *type = NULL; char fields[1024] = "";
+        if (!mak[0]) {
+            fprintf(stderr, "tivotool: the Media Access Key is needed (--mak, $TIVO_MAK or ~/.tivodecode_mak)\n");
+            return 2;
+        }
+        const char *type = NULL;
+        char fields[1024] = "";
         int summary = 0;
         if (!strcmp(sub, "rpc")) {
-            if (np < 2) { fprintf(stderr, "usage: tivotool tivo rpc <ip> <requestType> ['\"field\":value,...'] [--mak KEY] [--cert file.pem]\n"); return 2; }
-            type = pos[1]; if (np > 2) snprintf(fields, sizeof fields, "%s", pos[2]);
-        } else if (!strcmp(sub, "todo")) { type = "recordingSearch"; summary = 1; snprintf(fields, sizeof fields, "\"state\":[\"scheduled\",\"inprogress\"],\"bodyId\":\"-\",\"levelOfDetail\":\"medium\",\"count\":200"); }
-        else if (!strcmp(sub, "seasonpasses")) { type = "subscriptionSearch"; summary = 1; snprintf(fields, sizeof fields, "\"bodyId\":\"-\",\"levelOfDetail\":\"medium\",\"count\":200"); }
-        else {
-            if (np < 2) { fprintf(stderr, "usage: tivotool tivo %s <ip> <recordingId> (ids come from `tivo rpc <ip> recordingSearch ...`)\n", sub); return 2; }
-            for (const char *q = pos[1]; *q; q++) if (!isalnum((unsigned char)*q) && *q != '-' && *q != '_') { fprintf(stderr, "tivotool: bad recording id\n"); return 2; }
+            if (np < 2) {
+                fprintf(
+                    stderr,
+                    "usage: tivotool tivo rpc <ip> <requestType> ['\"field\":value,...'] [--mak KEY] [--cert file.pem]\n");
+                return 2;
+            }
+            type = pos[1];
+            if (np > 2) snprintf(fields, sizeof fields, "%s", pos[2]);
+        } else if (!strcmp(sub, "todo")) {
+            type = "recordingSearch";
+            summary = 1;
+            snprintf(
+                fields, sizeof fields,
+                "\"state\":[\"scheduled\",\"inprogress\"],\"bodyId\":\"-\",\"levelOfDetail\":\"medium\",\"count\":200");
+        } else if (!strcmp(sub, "seasonpasses")) {
+            type = "subscriptionSearch";
+            summary = 1;
+            snprintf(fields, sizeof fields, "\"bodyId\":\"-\",\"levelOfDetail\":\"medium\",\"count\":200");
+        } else {
+            if (np < 2) {
+                fprintf(
+                    stderr,
+                    "usage: tivotool tivo %s <ip> <recordingId> (ids come from `tivo rpc <ip> recordingSearch ...`)\n",
+                    sub);
+                return 2;
+            }
+            for (const char *q = pos[1]; *q; q++)
+                if (!isalnum((unsigned char)*q) && *q != '-' && *q != '_') {
+                    fprintf(stderr, "tivotool: bad recording id\n");
+                    return 2;
+                }
             type = "recordingUpdate";
-            snprintf(fields, sizeof fields, "\"recordingId\":[\"%s\"],\"state\":\"%s\"", pos[1], !strcmp(sub, "delete") ? "deleted" : "complete");
+            snprintf(fields, sizeof fields, "\"recordingId\":[\"%s\"],\"state\":\"%s\"", pos[1],
+                     !strcmp(sub, "delete") ? "deleted" : "complete");
         }
         char *out = malloc(2u << 20);
-        if (tt_tivo_rpc(pos[0], mak, certp[0] ? certp : NULL, type, fields, out, 2u << 20, e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); free(out); return 1; }
+        if (tt_tivo_rpc(pos[0], mak, certp[0] ? certp : NULL, type, fields, out, 2u << 20, e, sizeof e)) {
+            fprintf(stderr, "tivotool: %s\n", e);
+            free(out);
+            return 1;
+        }
         if (summary) { /* titles (and episode titles) from the JSON, one per line */
             int cnt = 0;
-            for (const char *q = out; (q = strstr(q, "\"title\":\"")); ) {
-                q += 9; const char *en = strchr(q, '"'); if (!en) break;
+            for (const char *q = out; (q = strstr(q, "\"title\":\""));) {
+                q += 9;
+                const char *en = strchr(q, '"');
+                if (!en) break;
                 printf("%.*s", (int)(en - q), q);
                 const char *nx = strstr(en, "\"title\":\""), *st = strstr(en, "\"subtitle\":\"");
-                if (st && (!nx || st < nx)) { st += 12; const char *se = strchr(st, '"'); if (se) printf(" - %.*s", (int)(se - st), st); }
-                putchar('\n'); cnt++; q = en;
+                if (st && (!nx || st < nx)) {
+                    st += 12;
+                    const char *se = strchr(st, '"');
+                    if (se) printf(" - %.*s", (int)(se - st), st);
+                }
+                putchar('\n');
+                cnt++;
+                q = en;
             }
             if (!cnt) printf("%s\n", out);
-        } else printf("%s\n", out);
+        } else
+            printf("%s\n", out);
         free(out);
         return 0;
     }
     if (!strcmp(sub, "hmo")) {
-        if (np < 1) { usage(); return 2; }
+        if (np < 1) {
+            usage();
+            return 2;
+        }
         int rc = tt_hmo_serve(pos[0], port, name, &g_stop, e, sizeof e);
-        if (rc) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+        if (rc) {
+            fprintf(stderr, "tivotool: %s\n", e);
+            return 1;
+        }
         return 0;
     }
     usage();
@@ -565,12 +847,17 @@ static int cmd_tivo(int argc, char **argv)
 
 static int cmd_serve(int argc, char **argv)
 {
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     int port = 8080;
     const char *bind = "127.0.0.1";
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--bind") && i + 1 < argc) bind = argv[++i];
+        if (!strcmp(argv[i], "--port") && i + 1 < argc)
+            port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--bind") && i + 1 < argc)
+            bind = argv[++i];
     }
     tt_image *im = open_img(argv[0]);
     if (!im) return 1;
@@ -584,9 +871,15 @@ static int cmd_serve(int argc, char **argv)
 
 static int cmd_view(int argc, char **argv)
 {
-    if (argc < 1) { usage(); return 2; }
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
     char e[256] = "";
-    if (tt_mobipeg_open(argv[0], e, sizeof e)) { fprintf(stderr, "tivotool: %s\n", e); return 1; }
+    if (tt_mobipeg_open(argv[0], e, sizeof e)) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
     return 0;
 }
 
@@ -595,14 +888,18 @@ extern void tt_print_credits(void);
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { usage(); return 2; }
+    if (argc < 2) {
+        usage();
+        return 2;
+    }
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY); /* cat and decrypt write raw bytes */
     _setmode(_fileno(stdin), _O_BINARY);
 #endif
     signal(SIGINT, on_sig);
     const char *c = argv[1];
-    argc -= 2; argv += 2;
+    argc -= 2;
+    argv += 2;
     if (!strcmp(c, "info")) return cmd_info(argc, argv);
     if (!strcmp(c, "ls")) return cmd_ls(argc, argv);
     if (!strcmp(c, "cat")) return cmd_cat(argc, argv);
@@ -619,12 +916,20 @@ int main(int argc, char **argv)
     if (!strcmp(c, "view")) return cmd_view(argc, argv);
     if (!strcmp(c, "decrypt")) return tt_decrypt_main(argc, argv);
     if (!strcmp(c, "mount")) {
-        char *a[8] = {"tivotool"}; int n = 1;
-        for (int i = 0; i < argc && n < 7; i++) a[n++] = argv[i];
+        char *a[8] = {"tivotool"};
+        int n = 1;
+        for (int i = 0; i < argc && n < 7; i++)
+            a[n++] = argv[i];
         return tt_fuse_main(n, a);
     }
-    if (!strcmp(c, "credits")) { tt_print_credits(); return 0; }
-    if (!strcmp(c, "version") || !strcmp(c, "--version")) { puts(TT_NAME " " TT_VERSION); return 0; }
+    if (!strcmp(c, "credits")) {
+        tt_print_credits();
+        return 0;
+    }
+    if (!strcmp(c, "version") || !strcmp(c, "--version")) {
+        puts(TT_NAME " " TT_VERSION);
+        return 0;
+    }
     usage();
     return 2;
 }
