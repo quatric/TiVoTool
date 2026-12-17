@@ -35,26 +35,26 @@ tt_src *tt_src_swab(tt_src *under);                    /* 16-bit byte swap (dd c
 tt_src *tt_src_slice(tt_src *under, uint64_t off, uint64_t len, int own);
 /* zlib stream (skip a 2 byte header), gzip, or raw deflate, readable at any offset. mode: 0 zlib 1 raw 2 gzip */
 tt_src *tt_src_inflate(tt_src *under, uint64_t start, uint64_t end, int mode, int64_t usize);
-tt_src *tt_src_vhd(tt_src *under);                      /* fixed or dynamic VHD; takes ownership */
+tt_src *tt_src_vhd(tt_src *under);                        /* fixed or dynamic VHD; takes ownership */
 tt_src *tt_src_zip(tt_src *under, char *name, size_t nl); /* first entry of a ZIP (deflate or stored) */
 
 /* ------------------------------------------------------------ partitions */
 typedef struct {
-    int num;            /* 1-based map entry */
+    int num; /* 1-based map entry */
     char name[40], type[40];
-    uint64_t start;     /* sectors */
+    uint64_t start; /* sectors */
     uint64_t sectors;
-    int big;            /* TiVo 64-bit entry */
+    int big; /* TiVo 64-bit entry */
 } tt_part;
 
 typedef struct tt_disk {
-    tt_src *src;        /* the raw (de-swabbed) disk */
-    int swab;           /* source was byte-swapped */
-    int lsb;            /* partition map is little endian (Roamio+) */
+    tt_src *src; /* the raw (de-swabbed) disk */
+    int swab;    /* source was byte-swapped */
+    int lsb;     /* partition map is little endian (Roamio+) */
     tt_part *parts;
     int nparts;
     uint64_t sectors;
-    char fmt[48];       /* "raw", "vhd", "zip", ... */
+    char fmt[48]; /* "raw", "vhd", "zip", ... */
 } tt_disk;
 
 tt_disk *tt_disk_open(const char *path, int rw, const char *cache, char *err, size_t el);
@@ -71,9 +71,9 @@ const char *tt_part_kind(const tt_part *p); /* "MFS", "ext", "boot", "swap", "ap
 typedef struct {
     char name[TT_MAX_NAME];
     int is_dir;
-    int kind;            /* MFS: 1 file 2 stream 4 dir 8 db; ext: 0 */
+    int kind; /* MFS: 1 file 2 stream 4 dir 8 db; ext: 0 */
     uint64_t size;
-    uint32_t id;         /* fsid or inode */
+    uint32_t id; /* fsid or inode */
     uint32_t mtime;
 } tt_dirent;
 
@@ -94,7 +94,7 @@ void tt_fs_close(tt_fs *f);
 typedef struct tt_mfs tt_mfs;
 typedef struct {
     uint32_t fsid, refcount, size, blocksize, blockused, mtime, flags, numblocks;
-    int type; /* 1 file 2 stream 4 dir 8 db */
+    int type;     /* 1 file 2 stream 4 dir 8 db */
     uint64_t aux; /* backend private (v3 backups: stream offset) */
     uint8_t raw[512];
 } tt_inode;
@@ -145,20 +145,25 @@ typedef struct {
     char msg[256];
 } tt_expand_plan;
 int tt_mfs_expand_plan(tt_disk *d, tt_expand_plan *out);
-int tt_apm_add(tt_disk *d, const char *name, const char *type, uint64_t start, uint64_t sectors, char *err, size_t el); /* returns the new partition number */
+int tt_apm_add(tt_disk *d, const char *name, const char *type, uint64_t start, uint64_t sectors, char *err,
+               size_t el); /* returns the new partition number */
 int tt_mfs_expand_apply(tt_disk *d, int dry, char *msg, size_t n);
 int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n);
-int tt_mfs_create(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el); /* EXPERIMENTAL: new small file (<= 452 bytes) in a folder */
-int tt_mfs_replace(tt_mfs *m, const char *path, const void *data, size_t len, char *err, size_t el); /* edit a file in place (must fit its allocation) */
+int tt_mfs_create(tt_mfs *m, const char *path, const void *data, size_t len, char *err,
+                  size_t el); /* EXPERIMENTAL: new small file (<= 452 bytes) in a folder */
+int tt_mfs_replace(tt_mfs *m, const char *path, const void *data, size_t len, char *err,
+                   size_t el);                                /* edit a file in place (must fit its allocation) */
 int tt_mfs_zone_rebuild_test(tt_mfs *m, char *msg, size_t n); /* decode free space, rebuild each zone map, compare */
 int tt_zone_map_bytes(uint64_t blocks, int is64);
-int tt_mfs_header(tt_mfs *m, uint8_t out[512]);                              /* the volume header sector */
-int tt_mfs_vol_read(tt_mfs *m, uint64_t sec, void *buf, size_t nsec);       /* volume-relative sectors */
-int tt_mfs_zone_table(tt_mfs *m, int i, uint32_t *len, uint32_t *type, uint32_t *stamp, uint32_t *minalloc, uint64_t *size);
-/* Build a whole zone map (used: one flag per block, NULL = all free); chain fields point at the next map (0 when last). */
-int tt_zone_build(uint8_t *buf, int zsectors, int is64, int le, uint64_t sector, uint64_t backup, uint64_t first, uint64_t size,
-                  uint32_t minalloc, uint32_t type, uint32_t logstamp, uint32_t fsmem_base, const uint8_t *used,
-                  uint64_t nsec, uint64_t nbak, uint32_t nlen, uint64_t nsize, uint32_t nmin);
+int tt_mfs_header(tt_mfs *m, uint8_t out[512]);                       /* the volume header sector */
+int tt_mfs_vol_read(tt_mfs *m, uint64_t sec, void *buf, size_t nsec); /* volume-relative sectors */
+int tt_mfs_zone_table(tt_mfs *m, int i, uint32_t *len, uint32_t *type, uint32_t *stamp, uint32_t *minalloc,
+                      uint64_t *size);
+/* Build a whole zone map (used: one flag per block, NULL = all free); chain fields point at the next map (0 when last).
+ */
+int tt_zone_build(uint8_t *buf, int zsectors, int is64, int le, uint64_t sector, uint64_t backup, uint64_t first,
+                  uint64_t size, uint32_t minalloc, uint32_t type, uint32_t logstamp, uint32_t fsmem_base,
+                  const uint8_t *used, uint64_t nsec, uint64_t nbak, uint32_t nlen, uint64_t nsize, uint32_t nmin);
 int tt_mfs_verify(tt_mfs *m, char *msg, size_t n); /* >0: bad checksums, <0: unsupported */
 int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, int dry, char *err, size_t el);
 
@@ -171,10 +176,13 @@ tt_bak *tt_bak_open(const char *path, const char *cache, char *err, size_t el);
 void tt_bak_close(tt_bak *b);
 int tt_bak_version(tt_bak *b); /* 1 or 3 */
 void tt_bak_info(tt_bak *b, char *out, size_t n);
-tt_disk *tt_bak_disk(tt_bak *b);  /* v1: reconstructed virtual disk; v3: NULL */
-tt_disk *tt_bak_restore_disk(tt_bak *b, char *err, size_t el); /* the disk a backup was taken from: v1/live as tt_bak_disk, v3 rebuilt on demand (original layout) */
-tt_fs *tt_bak_mfs_fs(tt_bak *b);  /* explorable MFS (v1 via disk, v3 via inode index) */
-int tt_bak_extract_raw(tt_bak *b, const char *outpath, void (*prog)(void *, uint64_t, uint64_t), void *ud, char *err, size_t el);
+tt_disk *tt_bak_disk(tt_bak *b); /* v1: reconstructed virtual disk; v3: NULL */
+tt_disk *tt_bak_restore_disk(
+    tt_bak *b, char *err,
+    size_t el); /* the disk a backup was taken from: v1/live as tt_bak_disk, v3 rebuilt on demand (original layout) */
+tt_fs *tt_bak_mfs_fs(tt_bak *b); /* explorable MFS (v1 via disk, v3 via inode index) */
+int tt_bak_extract_raw(tt_bak *b, const char *outpath, void (*prog)(void *, uint64_t, uint64_t), void *ud, char *err,
+                       size_t el);
 
 /* ------------------------------------------------------------ unified image */
 typedef struct tt_image {
@@ -182,22 +190,22 @@ typedef struct tt_image {
     char fmt[48];
     tt_disk *disk;
     tt_bak *bak;
-    tt_fs *root;  /* merged: /MFS, /<ext partitions> */
+    tt_fs *root; /* merged: /MFS, /<ext partitions> */
     char info[512];
-    char osver[512];  /* TiVo software version summary (empty when it cannot be found) */
+    char osver[512]; /* TiVo software version summary (empty when it cannot be found) */
 } tt_image;
 tt_image *tt_image_open(const char *path, const char *cache, char *err, size_t el);
 void tt_image_close(tt_image *i);
 /* TiVo OS (software) version, from the MFS /SwSystem records and each root partition's /etc/build-version */
 typedef struct {
-    char version[64];   /* 11.0n.K1 */
-    char model[16];     /* 652 (TCD652), from the SwSystem entry name */
-    char full[112];     /* 11.0n.K1-01-2-652 */
-    char build[160];    /* b-11-0-mr @964432 2016.12.05-1750 release-mips */
-    char date[32];      /* 2016.12.05-1750 */
-    char source[64];    /* where it was read */
-    int platform;       /* the digit in -01-N: 1 Series 1, 2 Series 2 and later; 0 unknown */
-    int active;         /* the running software (MFS ACTIVE record, or the root partition named in the boot parameters) */
+    char version[64]; /* 11.0n.K1 */
+    char model[16];   /* 652 (TCD652), from the SwSystem entry name */
+    char full[112];   /* 11.0n.K1-01-2-652 */
+    char build[160];  /* b-11-0-mr @964432 2016.12.05-1750 release-mips */
+    char date[32];    /* 2016.12.05-1750 */
+    char source[64];  /* where it was read */
+    int platform;     /* the digit in -01-N: 1 Series 1, 2 Series 2 and later; 0 unknown */
+    int active;       /* the running software (MFS ACTIVE record, or the root partition named in the boot parameters) */
 } tt_osver;
 int tt_os_versions(tt_image *im, tt_osver *out, int max);
 /* boot parameters from block 0 ("root=/dev/hda4 brev=0x1041 ..."); returns 0 and fills out, or -1 */
@@ -207,15 +215,16 @@ int tt_image_bootparams(tt_image *im, char *out, size_t n);
 typedef enum { TT_OUT_RAW, TT_OUT_VHD, TT_OUT_BAK, TT_OUT_TBK, TT_OUT_LIVE, TT_OUT_TBK3 } tt_outfmt;
 typedef struct {
     tt_outfmt fmt;
-    int swab_out;        /* write byte-swapped output: 1 yes, 0 no, -1 follow the source */
-    int force;           /* allow writing to a raw device */
-    int level;           /* zlib level for .bak/.tbk (default 6) */
-    int compress;        /* for raw output: zlib-compress is not offered; used for bak/tbk */
-    int swab_in;         /* force-treat the source as byte swapped */
+    int swab_out; /* write byte-swapped output: 1 yes, 0 no, -1 follow the source */
+    int force;    /* allow writing to a raw device */
+    int level;    /* zlib level for .bak/.tbk (default 6) */
+    int compress; /* for raw output: zlib-compress is not offered; used for bak/tbk */
+    int swab_in;  /* force-treat the source as byte swapped */
     void (*progress)(void *ud, uint64_t done, uint64_t total);
     void *ud;
     volatile int *cancel;
-    int truncate;        /* raw .img only: stop after the last non-zero data (a smaller file; it reads back like the full image) */
+    int truncate; /* raw .img only: stop after the last non-zero data (a smaller file; it reads back like the full
+                     image) */
 } tt_copy_opts;
 /* Back up a source (raw device / raw image / vhd / zip) to a file. */
 int tt_backup(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el);
@@ -225,43 +234,62 @@ int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *er
 int tt_vhd_footer(uint64_t size, uint8_t out[512]);
 
 /* Editing. The warning every front end shows before an edit, word for word. */
-#define TT_EDIT_WARNING "Later Series 2 and up need a modification to the PROM chip in order to load some of the modified assets. Are you sure you want to do this?"
-/* Replace the contents of an MFS file inside an image. .img and fixed .vhd are edited in place; .tbk/.bak backups are restored to a
- * temporary image next to them, edited, and written as a NEW backup (out_backup, or "<name>-edited.<ext>" when NULL) so the
- * original is never overwritten. The edited file's path is copied to done_path. */
-int tt_edit_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el);
+#define TT_EDIT_WARNING                                                                                                \
+    "Later Series 2 and up need a modification to the PROM chip in order to load some of the modified assets. Are you sure you want to do this?"
+/* Replace the contents of an MFS file inside an image. .img and fixed .vhd are edited in place; .tbk/.bak backups are
+ * restored to a temporary image next to them, edited, and written as a NEW backup (out_backup, or "<name>-edited.<ext>"
+ * when NULL) so the original is never overwritten. The edited file's path is copied to done_path. */
+int tt_edit_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup,
+                 char *done_path, size_t dn, char *err, size_t el);
 /* Same, but creates a NEW small file (up to 452 bytes) at mfs_path instead of replacing one. Experimental. */
-int tt_create_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup, char *done_path, size_t dn, char *err, size_t el);
+int tt_create_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup,
+                   char *done_path, size_t dn, char *err, size_t el);
 /* tiny settings file (~/.tivotool/settings, key=value); used for "don't show this warning again" */
-int tt_pref_get(const char *key, char *out, size_t n);   /* 1 when set */
-int tt_pref_set(const char *key, const char *val);       /* 0 on success; NULL val removes the key */
+int tt_pref_get(const char *key, char *out, size_t n); /* 1 when set */
+int tt_pref_set(const char *key, const char *val);     /* 0 on success; NULL val removes the key */
 
 /* ------------------------------------------------------------ extras */
 int tt_http_serve(tt_image *img, int port, const char *bindaddr, volatile int *stop, char *err, size_t el);
 int tt_fuse_main(int argc, char **argv);
 void tt_fmt_size(uint64_t n, char *out, size_t sz);
 
-/* Whole drives that can be backed up or restored onto (macOS: /dev/rdiskN, internal IDE/SATA ones too, but not a disk with a mounted volume). */
-typedef struct { char path[32]; char name[96]; uint64_t size; } tt_drive;
+/* Whole drives that can be backed up or restored onto (macOS: /dev/rdiskN, internal IDE/SATA ones too, but not a disk
+ * with a mounted volume). */
+typedef struct {
+    char path[32];
+    char name[96];
+    uint64_t size;
+} tt_drive;
 int tt_list_drives(tt_drive *d, int max);
-/* macOS: raw drives need root. tt_priv_needed says so; tt_priv_copy asks for the administrator's password and runs the bundled
- * tivotool-cli backup/restore with those rights (progress as pct/100; 0 ok, -2 cancelled, -1 error). */
+/* macOS: raw drives need root. tt_priv_needed says so; tt_priv_copy asks for the administrator's password and runs the
+ * bundled tivotool-cli backup/restore with those rights (progress as pct/100; 0 ok, -2 cancelled, -1 error). */
 int tt_priv_needed(const char *a, const char *b);
 int tt_priv_copy(int restore, const char *src, const char *dst, int fmt, int truncate, volatile int *cancel,
                  void (*progress)(void *, uint64_t, uint64_t), void *ud, char *err, size_t el);
-/* Ask the OS not to cache a big sequential file written by us (macOS), so a multi-GB backup does not swamp the machine. */
+/* Ask the OS not to cache a big sequential file written by us (macOS), so a multi-GB backup does not swamp the machine.
+ */
 void tt_src_nocache(tt_src *s);
 /* Discord Rich Presence + webhook (best effort, never fatal) */
 void tt_discord_presence(const char *state, const char *details);
 int tt_discord_webhook(const char *message);
 /* TiVo network: discovery, remote control, Now Playing, downloads, HMO server (tt_tivonet.c) */
-typedef struct { char name[64], ip[48], platform[48], tsn[24]; int port; } tt_tivo;
-typedef struct { char title[160], episode[160], url[512], date[24]; uint64_t size; uint32_t secs; int folder, in_progress, protected_; } tt_np_item;
+typedef struct {
+    char name[64], ip[48], platform[48], tsn[24];
+    int port;
+} tt_tivo;
+typedef struct {
+    char title[160], episode[160], url[512], date[24];
+    uint64_t size;
+    uint32_t secs;
+    int folder, in_progress, protected_;
+} tt_np_item;
 int tt_tivo_discover(tt_tivo *out, int max, int ms);
 const char *tt_tivo_key_list(void);
 int tt_tivo_remote_legacy(const char *ip, const char *const *keys, int n, int delay_ms, char *err, size_t el);
-int tt_tivo_remote_rpc(const char *ip, const char *mak, const char *cert, const char *const *keys, int n, int delay_ms, char *err, size_t el);
-int tt_tivo_rpc(const char *ip, const char *mak, const char *cert, const char *type, const char *fields, char *out, size_t on, char *err, size_t el);
+int tt_tivo_remote_rpc(const char *ip, const char *mak, const char *cert, const char *const *keys, int n, int delay_ms,
+                       char *err, size_t el);
+int tt_tivo_rpc(const char *ip, const char *mak, const char *cert, const char *type, const char *fields, char *out,
+                size_t on, char *err, size_t el);
 int tt_tivo_nowplaying(const char *ip, const char *mak, tt_np_item **out, int *n, char *err, size_t el);
 int tt_tivo_download(const char *ip, const char *mak, const char *url, const char *out, int ts, char *err, size_t el);
 /* download a recording and decrypt it to a plain .mpg (the encrypted copy is removed); 0 on success */
@@ -269,7 +297,8 @@ int tt_tivo_extract(const char *ip, const char *mak, const char *url, const char
 /* "Title - Episode [date]" with characters that are not allowed in file names replaced, plus ext (like ".mpg") */
 void tt_np_filename(const tt_np_item *it, const char *ext, char *out, size_t n);
 int tt_decrypt_main(int argc, char **argv);
-/* ask account.tivodatabase.com what service state a TiVo has (the TSN is the only thing sent); out gets e.g. "Product Lifetime Service" */
+/* ask account.tivodatabase.com what service state a TiVo has (the TSN is the only thing sent); out gets e.g. "Product
+ * Lifetime Service" */
 int tt_tivo_status(const char *tsn, char *out, size_t on, char *err, size_t el);
 int tt_hmo_serve(const char *dir, int port, const char *name, volatile int *stop, char *err, size_t el);
 /* mobipeg (quatric/mobipeg) fetch for .ty viewing: returns 0 and the path of the binary */
