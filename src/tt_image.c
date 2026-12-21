@@ -117,9 +117,7 @@ static void mount_disk(tt_image *im, tt_disk *d, mroot *r)
         tt_fs *f = tt_ext_open(d, p, e2, sizeof e2);
         if (!f) continue;
         r->m[r->n].fs = f;
-        snprintf(r->m[r->n].name, sizeof r->m[r->n].name, "%d-%s", p->num, p->name[0] ? p->name : "ext");
-        for (char *c = r->m[r->n].name; *c; c++)
-            if (*c == '/') *c = '_';
+        tt_ext_mount_name(p, r->m[r->n].name, sizeof r->m[r->n].name);
         r->n++;
     }
 }

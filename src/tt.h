@@ -77,6 +77,8 @@ int tt_apm_parse(tt_disk *d);
 int tt_part_read(tt_disk *d, const tt_part *p, uint64_t sec, void *buf, size_t nsec);
 int tt_part_write(tt_disk *d, const tt_part *p, uint64_t sec, const void *buf, size_t nsec);
 const char *tt_part_kind(const tt_part *p); /* "MFS", "ext", "boot", "swap", "apm", "?" */
+void tt_ext_mount_name(const tt_part *p, char *out, size_t n);
+int tt_ext_write(tt_disk *d, const char *path, const void *data, size_t len, int create, char *err, size_t el);
 
 /* ------------------------------------------------------------ virtual FS */
 #define TT_MAX_NAME 256

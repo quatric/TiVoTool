@@ -337,12 +337,12 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
     /* a file selected: replace it; a folder (or nothing) selected: make a new file in it */
     BOOL create = !n || n->isDir;
     NSString *dirp = n ? n->path : @"/";
-    if (create && ![dirp hasPrefix:@"/MFS"]) { [self alert:@"Pick a folder inside MFS" text:@"Select a folder under MFS (or a file to replace) first."]; return; }
+    if (create && [dirp isEqualToString:@"/"]) { [self alert:@"Pick a folder" text:@"Select a folder inside MFS or a Linux partition (or a file to replace) first."]; return; }
     char pv[16] = "";
     if (!(tt_pref_get("edit_warning", pv, sizeof pv) && !strcmp(pv, "off"))) {
         NSAlert *a = [[NSAlert alloc] init];
         [a setMessageText:create ? @"Create a new file in this image? (experimental)" : @"Edit this image?"];
-        [a setInformativeText:create ? [NSString stringWithFormat:@"%s\n\nNew files are limited to 452 bytes for now and have not been tried on a TiVo. Back up the drive first.", TT_EDIT_WARNING] : [NSString stringWithUTF8String:TT_EDIT_WARNING]];
+        [a setInformativeText:create ? [NSString stringWithFormat:@"%s\n\nNew files on MFS are limited to 452 bytes. New files have not been tried on a TiVo. Back up the drive first.", TT_EDIT_WARNING] : [NSString stringWithUTF8String:TT_EDIT_WARNING]];
         [a addButtonWithTitle:@"Edit"];
         [a addButtonWithTitle:@"Cancel"];
         [a setShowsSuppressionButton:YES];
@@ -365,8 +365,8 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
     NSData *d = [NSData dataWithContentsOfFile:[[op URL] path]];
     if (!d) { [self alert:@"Cannot read the file" text:[[op URL] path]]; return; }
     NSString *newName = [[[op URL] path] lastPathComponent];
-    if (create && [d length] > 452) { [self alert:@"File too big" text:@"New files can hold at most 452 bytes for now."]; return; }
     NSString *image = [NSString stringWithUTF8String:img->path], *mp = create ? childPath_(dirp, newName) : n->path;
+    if (create && [mp hasPrefix:@"/MFS"] && [d length] > 452) { [self alert:@"File too big" text:@"New files can hold at most 452 bytes for now."]; return; }
     char err[300] = "", done[1100] = "";
     tt_image_close(img); img = NULL; root = nil; [outline reloadData];
     int rc = create ? tt_create_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err)

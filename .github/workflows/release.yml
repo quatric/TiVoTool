@@ -112,6 +112,8 @@ jobs:
         run: |
           v=$(case $GITHUB_REF in (refs/tags/v*) echo ${GITHUB_REF_NAME#v} ;; (*) echo 0.0.0-dev ;; esac)
           make all test gtk VERSION=$v
+      - name: Write to Linux partitions, checked with e2fsck
+        run: sh tests/ext.sh build
       - name: Edit and extract on a real block device
         run: |
           build/mkimage /tmp/d.img

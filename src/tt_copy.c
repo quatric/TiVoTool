@@ -1153,8 +1153,14 @@ static int edit_in_disk(const char *path, const char *mfs_path, const void *data
 {
     tt_disk *d = tt_disk_open(path, 1, NULL, err, el);
     if (!d) return -1;
+    /* a path on a Linux partition is written there; everything else is MFS */
+    int rc = tt_ext_write(d, mfs_path, data, len, create, err, el);
+    if (rc <= 0) {
+        tt_disk_close(d);
+        return rc;
+    }
     tt_mfs *m = tt_mfs_open(d, err, el);
-    int rc = -1;
+    rc = -1;
     if (m) {
         rc = create ? tt_mfs_create(m, mfs_path, data, len, err, el) : tt_mfs_replace(m, mfs_path, data, len, err, el);
         tt_mfs_close(m);
