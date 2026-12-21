@@ -867,7 +867,7 @@ int tt_tivo_nowplaying(const char *ip, const char *mak, tt_np_item **out, int *n
             got++;
             if (*n == cap) {
                 cap = cap ? cap * 2 : 64;
-                v = realloc(v, (size_t)cap * sizeof *v);
+                v = tt_xrealloc(v, (size_t)cap * sizeof *v);
             }
             tt_np_item *it = &v[*n];
             memset(it, 0, sizeof *it);
@@ -1208,7 +1208,7 @@ static int list_dir(const char *path, int mask, hent **out, int *n)
         if (!dir && !mask_ok(fd.cFileName, mask)) continue;
         if (*n == cap) {
             cap = cap ? cap * 2 : 64;
-            *out = realloc(*out, (size_t)cap * sizeof **out);
+            *out = tt_xrealloc(*out, (size_t)cap * sizeof **out);
         }
         hent *e = &(*out)[(*n)++];
         snprintf(e->name, sizeof e->name, "%s", fd.cFileName);
@@ -1234,7 +1234,7 @@ static int list_dir(const char *path, int mask, hent **out, int *n)
         if (!dir && !mask_ok(de->d_name, mask)) continue;
         if (*n == cap) {
             cap = cap ? cap * 2 : 64;
-            *out = realloc(*out, (size_t)cap * sizeof **out);
+            *out = tt_xrealloc(*out, (size_t)cap * sizeof **out);
         }
         hent *e = &(*out)[(*n)++];
         snprintf(e->name, sizeof e->name, "%s", de->d_name);
@@ -1606,7 +1606,7 @@ static int srt_load(const char *videopath, cue **out)
                 clean[k] = 0;
                 if (n == cap) {
                     cap = cap ? cap * 2 : 256;
-                    c = realloc(c, (size_t)cap * sizeof *c);
+                    c = tt_xrealloc(c, (size_t)cap * sizeof *c);
                 }
                 c[n].a = a;
                 c[n].b = b;

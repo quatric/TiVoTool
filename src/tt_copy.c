@@ -126,7 +126,7 @@ static void iv_add(ivl *l, uint64_t f, uint64_t c)
     if (!c) return;
     if (l->n == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 1024;
-        l->v = realloc(l->v, l->cap * sizeof *l->v);
+        l->v = tt_xrealloc(l->v, l->cap * sizeof *l->v);
     }
     l->v[l->n++] = (iv){f, c};
 }
@@ -750,7 +750,7 @@ static int lrun_cb(uint64_t sec, uint64_t cnt, void *ud)
     l->left -= cnt;
     if (l->n == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 256;
-        l->v = realloc(l->v, l->cap * sizeof *l->v);
+        l->v = tt_xrealloc(l->v, l->cap * sizeof *l->v);
     }
     l->v[l->n++] = (lrun){l->fsid, sec, cnt};
     return 0;

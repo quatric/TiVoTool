@@ -221,7 +221,7 @@ static int x_readdir(tt_fs *f, const char *path, tt_dirent **out, int *n)
         return -1;
     }
     int cap = 32, k = 0;
-    tt_dirent *o = calloc(cap, sizeof *o);
+    tt_dirent *o = tt_xrealloc(NULL, cap * sizeof *o);
     for (size_t p = 0; p + 8 <= di.size;) {
         uint32_t i = e32(e, buf + p);
         unsigned rl = e16(e, buf + p + 4), len = buf[p + 6];
@@ -229,7 +229,7 @@ static int x_readdir(tt_fs *f, const char *path, tt_dirent **out, int *n)
         if (i && len && !(len == 1 && buf[p + 8] == '.') && !(len == 2 && buf[p + 8] == '.' && buf[p + 9] == '.')) {
             if (k == cap) {
                 cap *= 2;
-                o = realloc(o, cap * sizeof *o);
+                o = tt_xrealloc(o, cap * sizeof *o);
             }
             einode ci;
             memset(&o[k], 0, sizeof o[k]);

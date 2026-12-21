@@ -880,7 +880,7 @@ static int decode_ts(dec_t *d)
         if (!cur.pusi && pi->nq == 0) {
             if (pi->nq == pi->cap) {
                 pi->cap = pi->cap ? pi->cap * 2 : 8;
-                pi->q = realloc(pi->q, (size_t)pi->cap * sizeof *pi->q);
+                pi->q = tt_xrealloc(pi->q, (size_t)pi->cap * sizeof *pi->q);
             }
             pi->q[pi->nq++] = cur;
             if (ts_flush(d, pi, 0)) {
@@ -891,7 +891,7 @@ static int decode_ts(dec_t *d)
         }
         if (pi->nq == pi->cap) {
             pi->cap = pi->cap ? pi->cap * 2 : 8;
-            pi->q = realloc(pi->q, (size_t)pi->cap * sizeof *pi->q);
+            pi->q = tt_xrealloc(pi->q, (size_t)pi->cap * sizeof *pi->q);
         }
         pi->q[pi->nq++] = cur;
         uint32_t tot = 0;

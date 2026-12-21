@@ -116,7 +116,7 @@ static void vd_add(vdisk *v, uint64_t doff, uint64_t len, tt_src *s, uint64_t so
     if (!len) return;
     if (v->n == v->cap) {
         v->cap = v->cap ? v->cap * 2 : 64;
-        v->e = realloc(v->e, v->cap * sizeof *v->e);
+        v->e = tt_xrealloc(v->e, v->cap * sizeof *v->e);
     }
     v->e[v->n++] = (extent){doff, len, s, soff, mem};
     if (doff + len > v->size) v->size = doff + len;
@@ -416,7 +416,7 @@ static uint64_t L64(const uint8_t *p)
 
 static void keep_src(tt_bak *b, tt_src *s)
 {
-    b->extra = realloc(b->extra, (size_t)(b->nextra + 1) * sizeof *b->extra);
+    b->extra = tt_xrealloc(b->extra, (size_t)(b->nextra + 1) * sizeof *b->extra);
     b->extra[b->nextra++] = s;
 }
 

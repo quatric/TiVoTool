@@ -296,7 +296,7 @@ static int dir_read(tt_mfs *m, uint32_t fsid, mdent **out, int *count, int depth
     uint32_t dsize = g16(buf, le), dflags = g16(buf + 2, le);
     if (dsize > r) dsize = (uint32_t)r;
     int cap = 16, n = 0;
-    mdent *e = malloc(cap * sizeof *e);
+    mdent *e = tt_xrealloc(NULL, cap * sizeof *e);
     uint32_t p = 4;
     while (p + 8 <= dsize) {
         const uint8_t *s = buf + p + 4;
@@ -304,7 +304,7 @@ static int dir_read(tt_mfs *m, uint32_t fsid, mdent **out, int *count, int depth
         if (elen < 8) break;
         if (n == cap) {
             cap *= 2;
-            e = realloc(e, cap * sizeof *e);
+            e = tt_xrealloc(e, cap * sizeof *e);
         }
         e[n].fsid = g32(buf + p, le);
         e[n].type = s[1];
@@ -327,7 +327,7 @@ static int dir_read(tt_mfs *m, uint32_t fsid, mdent **out, int *count, int depth
                 free(sub);
                 continue;
             }
-            all = realloc(all, (na + ns) * sizeof *all);
+            all = tt_xrealloc(all, (na + ns) * sizeof *all);
             memcpy(all + na, sub, ns * sizeof *sub);
             na += ns;
             free(sub);
@@ -398,7 +398,7 @@ static int stream_cb(const tt_inode *in, void *ud)
     if (sz < 65536) return 0;
     if (l->n == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 64;
-        l->v = realloc(l->v, l->cap * sizeof *l->v);
+        l->v = tt_xrealloc(l->v, l->cap * sizeof *l->v);
     }
     tt_dirent *e = &l->v[l->n++];
     memset(e, 0, sizeof *e);
@@ -581,7 +581,7 @@ static int parse_zone_chain(tt_mfs *m, char *err, size_t el)
             snprintf(err, el, "bad zone map type %d", zn.type);
             return -1;
         }
-        m->zones = realloc(m->zones, (m->nzones + 1) * sizeof *m->zones);
+        m->zones = tt_xrealloc(m->zones, (m->nzones + 1) * sizeof *m->zones);
         m->zones[m->nzones++] = zn;
         m->zsize[zn.type] += zn.size;
         m->zfree[zn.type] += zn.free;
@@ -813,7 +813,7 @@ static int idx_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uin
         if (f && l >= 4) {
             if (r->np == r->cp) {
                 r->cp = r->cp ? r->cp * 2 : 256;
-                r->parts = realloc(r->parts, r->cp * sizeof *r->parts);
+                r->parts = tt_xrealloc(r->parts, r->cp * sizeof *r->parts);
             }
             r->parts[r->np].fsid = fsid;
             r->parts[r->np].id = id;
@@ -823,7 +823,7 @@ static int idx_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uin
     } else if (type == OT_RECORDING) {
         if (r->nr == r->cr) {
             r->cr = r->cr ? r->cr * 2 : 128;
-            r->recs = realloc(r->recs, r->cr * sizeof *r->recs);
+            r->recs = tt_xrealloc(r->recs, r->cr * sizeof *r->recs);
         }
         rrec *x = &r->recs[r->nr++];
         memset(x, 0, sizeof *x);
@@ -956,7 +956,7 @@ int tt_mfs_recording_title(tt_mfs *m, uint32_t stream_fsid, char *title, size_t 
             for (uint32_t k = 0; k < r->recs[i].nparts; k++) {
                 if (cnt == cap) {
                     cap = cap ? cap * 2 : 256;
-                    pr = realloc(pr, cap * sizeof *pr);
+                    pr = tt_xrealloc(pr, cap * sizeof *pr);
                 }
                 pr[cnt].fsid = r->recs[i].pf[k];
                 pr[cnt].id = r->recs[i].pid[k];

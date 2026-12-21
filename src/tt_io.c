@@ -327,14 +327,14 @@ static void zr_addpt(zr *z)
 {
     if (z->npts == z->cap) {
         z->cap = z->cap ? z->cap * 2 : 64;
-        z->pts = realloc(z->pts, z->cap * sizeof *z->pts);
+        z->pts = tt_xrealloc(z->pts, z->cap * sizeof *z->pts);
     }
     zpt *p = &z->pts[z->npts++];
     p->out = z->cur_out;
     p->in = z->in_base + (z->zs.next_in - z->in);
     p->bits = z->zs.data_type & 7;
     p->wlen = z->hlen < WIN ? z->hlen : WIN;
-    p->win = malloc(WIN);
+    p->win = tt_xrealloc(NULL, WIN);
     memset(p->win, 0, WIN);
     memcpy(p->win + (WIN - p->wlen), z->hist + (z->hlen - p->wlen), p->wlen);
     z->last_pt = z->cur_out;

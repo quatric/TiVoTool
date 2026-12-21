@@ -7,6 +7,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #ifndef TT_VERSION
 #define TT_VERSION "0.0.0-dev"
@@ -28,6 +30,16 @@ struct tt_src {
 int tt_read(tt_src *s, uint64_t off, void *buf, size_t n);
 int tt_write(tt_src *s, uint64_t off, const void *buf, size_t n);
 void tt_close(tt_src *s);
+/* realloc that ends the program with a message when memory runs out, so callers need not check */
+static inline void *tt_xrealloc(void *p, size_t n)
+{
+    void *q = realloc(p, n ? n : 1);
+    if (!q) {
+        fprintf(stderr, "Out of memory\n");
+        exit(1);
+    }
+    return q;
+}
 
 tt_src *tt_src_file(const char *path, int rw);         /* regular file or raw device */
 tt_src *tt_src_create(const char *path, int64_t size); /* new/truncated file */
