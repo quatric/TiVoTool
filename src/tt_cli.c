@@ -55,6 +55,7 @@ static void usage(void)
         "  ls <image> [path]                 list files (paths start with /MFS or /<n>-<partition>)\n"
         "  put <image> <mfs path> <file> [--new]   replace an MFS file's contents (--new: create a small file, up to 452 bytes, experimental) (img, fixed vhd in place; tbk/bak to a new -edited backup); --yes skips the warning\n"
         "  cat <image> <path>                write a file to stdout\n"
+        "  drives                            list plugged-in drives (ls, get and put work on them; needs root/admin)\n"
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
         "  backup <disk> <out> [-f raw|vhd|tbk|tbk3|live] [--swab|--no-swab] [--truncate]   (--truncate: raw only, stop after the last used data)\n"
         "                                    image a drive (device, raw, vhd, zip) to .img/.vhd/.tbk/.bak\n"
@@ -429,7 +430,9 @@ static int cmd_put(int argc, char **argv)
         return 2;
     }
     char pref[16] = "";
-    if (!yes && !(tt_pref_get("edit_warning", pref, sizeof pref) && !strcmp(pref, "off"))) {
+    int drive = tt_is_drive_path(pos[0]); /* "don't tell me again" does not cover writing to a drive */
+    if (!yes && (drive || !(tt_pref_get("edit_warning", pref, sizeof pref) && !strcmp(pref, "off")))) {
+        if (drive) fprintf(stderr, "%s\n", TT_DRIVE_WARNING);
         fprintf(stderr, "%s [y/N] ", TT_EDIT_WARNING);
         char a[16] = "";
         if (!fgets(a, sizeof a, stdin) || (a[0] != 'y' && a[0] != 'Y')) {
@@ -462,6 +465,21 @@ static int cmd_put(int argc, char **argv)
         return 1;
     }
     printf("%s %s (%ld bytes) in %s\n", create ? "created" : "replaced", pos[1], l, done);
+    if (tt_last_undo()[0])
+        printf("old contents saved; to undo: tivotool put %s %s \"%s\"\n", pos[0], pos[1], tt_last_undo());
+    return 0;
+}
+
+static int cmd_drives(void)
+{
+    tt_drive d[32];
+    int n = tt_list_drives(d, 32);
+    for (int i = 0; i < n; i++) {
+        char sz[32];
+        tt_fmt_size(d[i].size, sz, sizeof sz);
+        printf("%-22s %10s  %s\n", d[i].path, sz, d[i].name);
+    }
+    if (!n) puts("no drives found (on Windows, run from an administrator prompt)");
     return 0;
 }
 
@@ -908,6 +926,10 @@ int main(int argc, char **argv)
     if (!strcmp(c, "restore") || !strcmp(c, "convert")) return cmd_restore(argc, argv);
     if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
     if (!strcmp(c, "put")) return cmd_put(argc, argv);
+    if (!strcmp(c, "drives")) return cmd_drives();
+#ifndef _WIN32
+    if (!strcmp(c, "openfd") && argc == 1) return tt_fd_pass(argv[0]); /* for the GUI, through pkexec */
+#endif
     if (!strcmp(c, "osver")) return cmd_osver(argc, argv);
     if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
     if (!strcmp(c, "verify")) return cmd_verify(argc, argv);

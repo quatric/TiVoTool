@@ -27,7 +27,7 @@ ifeq ($(FUSE),1)
   endif
 endif
 
-CORE = tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet
+CORE = tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet tt_live
 ifeq ($(UNAME_S),Darwin)
   CORE   += tt_http_mac
   CFLAGS += -DTT_NATIVE_HTTP

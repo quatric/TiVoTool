@@ -30,6 +30,7 @@ enum {
     ID_TIVO,
     ID_EXTRACTALL,
     ID_REPLACE,
+    ID_OPENDRIVE,
     ID_DRIVE0 = 300
 };
 #define WM_PROG (WM_APP + 1)
@@ -291,6 +292,27 @@ static void choose_source(HWND w, char *out, size_t n)
     }
 }
 
+/* Raw drives need an administrator: offer to start again as one */
+static void do_open_drive(HWND w)
+{
+    tt_drive d[4];
+    if (!tt_list_drives(d, 4)) {
+        if (MessageBoxW(w, L"Opening drives needs administrator rights. Restart TiVoTool as administrator?",
+                        L"Open Drive", MB_YESNO | MB_ICONQUESTION) != IDYES)
+            return;
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(NULL, exe, MAX_PATH);
+        if ((INT_PTR)ShellExecuteW(w, L"runas", exe, NULL, NULL, SW_SHOWNORMAL) > 32) DestroyWindow(w);
+        return;
+    }
+    char path[1100] = "";
+    choose_source(w, path, sizeof path);
+    if (!path[0]) return;
+    wchar_t wp[1100];
+    to16(path, wp, 1100);
+    open_path(wp);
+}
+
 static void do_backup(HWND w)
 {
     job_t j;
@@ -364,14 +386,24 @@ static int confirm_edit(HWND w)
 static void do_replace(HWND w)
 {
     node *n = selected();
-    if (!g_img || !n || n->dir) return;
+    if (!g_img || !n) return;
+    int create = n->dir; /* a folder: add a new file to it */
     if (!confirm_edit(w)) return;
+    if (tt_is_drive_path(g_img->path) &&
+        MessageBoxA(w, TT_DRIVE_WARNING, "Write to this drive?", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK)
+        return;
     wchar_t f[MAX_PATH] = L"";
     if (!pick_file(w, f, 0, L"All files\0*.*\0")) return;
     char lp[1100], image[1100], mp[1200], err[300] = "", done[1100] = "";
     to8(f, lp, sizeof lp);
     snprintf(image, sizeof image, "%s", g_img->path);
-    snprintf(mp, sizeof mp, "%s", n->path);
+    if (create) {
+        const char *base = strrchr(lp, '\\');
+        const char *fs = strrchr(lp, '/');
+        if (fs > base) base = fs;
+        snprintf(mp, sizeof mp, "%s/%s", n->path, base ? base + 1 : lp);
+    } else
+        snprintf(mp, sizeof mp, "%s", n->path);
     FILE *fp = fopen(lp, "rb");
     if (!fp) {
         MessageBoxA(w, "Cannot read that file.", "Edit failed", MB_ICONERROR);
@@ -391,7 +423,8 @@ static void do_replace(HWND w)
     tt_image_close(g_img);
     g_img = NULL;
     TreeView_DeleteAllItems(g_tree);
-    int rc = tt_edit_file(image, mp, d, (size_t)l, NULL, done, sizeof done, err, sizeof err);
+    int rc = create ? tt_create_file(image, mp, d, (size_t)l, NULL, done, sizeof done, err, sizeof err)
+                    : tt_edit_file(image, mp, d, (size_t)l, NULL, done, sizeof done, err, sizeof err);
     free(d);
     wchar_t wp[1100];
     if (rc) {
@@ -403,8 +436,12 @@ static void do_replace(HWND w)
     open_path(wp);
     if (!rc) {
         char m[1300];
-        snprintf(m, sizeof m, "Replaced %s (%ld bytes) in %s", mp, l, done);
+        snprintf(m, sizeof m, "%s %s (%ld bytes) in %s", create ? "Created" : "Replaced", mp, l, done);
         status(m);
+        if (tt_last_undo()[0]) {
+            snprintf(m, sizeof m, "Written to the drive. The old contents are saved in %s", tt_last_undo());
+            MessageBoxA(w, m, "TiVoTool", MB_ICONINFORMATION);
+        }
     }
 }
 
@@ -440,6 +477,9 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     switch (m) {
     case WM_COMMAND:
         switch (LOWORD(wp)) {
+        case ID_OPENDRIVE:
+            do_open_drive(w);
+            break;
         case ID_OPEN: {
             wchar_t f[MAX_PATH];
             if (pick_file(w, f, 0,
@@ -547,7 +587,8 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_EXTRACT, L"Extract...");
             AppendMenuW(pm, MF_STRING | (g_img ? 0 : MF_GRAYED), ID_EXTRACTALL, L"Extract All...");
             AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_REPLACE, L"Replace With File...");
+            AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_REPLACE,
+                        L"Replace With File... (on a folder: add a file)");
             TrackPopupMenu(pm, TPM_RIGHTBUTTON, pt.x, pt.y, 0, w, NULL);
             DestroyMenu(pm);
             return 0;
@@ -623,6 +664,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show)
 
     HMENU mb = CreateMenu(), file = CreatePopupMenu(), opt = CreatePopupMenu(), help = CreatePopupMenu();
     AppendMenuW(file, MF_STRING, ID_OPEN, L"&Open Image...");
+    AppendMenuW(file, MF_STRING, ID_OPENDRIVE, L"Open &Drive...");
     AppendMenuW(file, MF_STRING, ID_INFO, L"&Image Information");
     AppendMenuW(file, MF_STRING, ID_EXTRACT, L"&Extract Selected...");
     AppendMenuW(file, MF_STRING, ID_EXTRACTALL, L"Extract &All...");

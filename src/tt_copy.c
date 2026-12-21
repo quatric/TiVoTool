@@ -1162,18 +1162,94 @@ static int edit_in_disk(const char *path, const char *mfs_path, const void *data
     tt_disk_close(d);
     return rc;
 }
+/* old contents of an MFS file, or NULL */
+static uint8_t *read_mfs(const char *path, const char *mfs_path, size_t *len)
+{
+    char e[256];
+    tt_image *im = tt_image_open(path, NULL, e, sizeof e);
+    if (!im) return NULL;
+    tt_dirent st;
+    uint8_t *b = NULL;
+    if (!im->root->stat(im->root, mfs_path, &st) && !st.is_dir && st.size < (64u << 20)) {
+        b = malloc(st.size ? (size_t)st.size : 1);
+        uint64_t got = 0;
+        while (b && got < st.size) {
+            int64_t r = im->root->read(im->root, mfs_path, got, b + got, (size_t)(st.size - got));
+            if (r <= 0) {
+                free(b);
+                b = NULL;
+            } else
+                got += (uint64_t)r;
+        }
+        *len = (size_t)st.size;
+    }
+    tt_image_close(im);
+    return b;
+}
+static char g_undo[1200];
+const char *tt_last_undo(void)
+{
+    return g_undo;
+}
+/* A plugged-in drive: unmount it, keep what is replaced, write, flush, then read the file back */
+static int edit_drive(const char *path, const char *mfs_path, const void *data, size_t len, int create, char *err,
+                      size_t el)
+{
+    size_t n = 0;
+    if (unmount_dev(path)) {
+        snprintf(err, el, "cannot unmount %s; unmount it first", path);
+        return -1;
+    }
+    if (!create) {
+        uint8_t *old = read_mfs(path, mfs_path, &n);
+        if (!old) {
+            snprintf(err, el, "cannot read %s from %s, so nothing was changed", mfs_path, path);
+            return -1;
+        }
+        int bad = tt_save_undo(mfs_path, old, n, g_undo, sizeof g_undo);
+        free(old);
+        if (bad) {
+            snprintf(err, el, "cannot save an undo copy, so nothing was changed");
+            g_undo[0] = 0;
+            return -1;
+        }
+    }
+    int rc = edit_in_disk(path, mfs_path, data, len, create, err, el);
+    tt_fd fd = tt_fd_open(path, 1);
+#ifndef _WIN32
+    if (fd == TT_BADFD && tt_elevate_drives) fd = tt_elevated_fd(path);
+#endif
+    int unflushed = fd == TT_BADFD || tt_fd_sync(fd);
+    if (fd != TT_BADFD) tt_fd_close(fd);
+    if (rc) return rc;
+    if (unflushed) {
+        snprintf(err, el, "the drive did not confirm the write; check %s before using it", path);
+        return -1;
+    }
+    uint8_t *now = read_mfs(path, mfs_path, &n);
+    if (!now || n != len || memcmp(now, data, len)) {
+        snprintf(err, el, "%s does not read back as written; check the drive before using it", mfs_path);
+        rc = -1;
+    }
+    free(now);
+    return rc;
+}
 static int edit_impl(const char *image, const char *mfs_path, const void *data, size_t len, int create,
                      const char *out_backup, char *done_path, size_t dn, char *err, size_t el)
 {
     uint8_t h[16] = {0};
-    FILE *f = fopen(image, "rb");
-    if (!f) {
+    g_undo[0] = 0;
+    tt_src *peek = tt_src_file(image, 0);
+    if (!peek) {
         snprintf(err, el, "cannot open %s", image);
         return -1;
     }
-    size_t got = fread(h, 1, sizeof h, f);
-    fclose(f);
-    (void)got;
+    if (tt_read(peek, 0, h, sizeof h)) memset(h, 0, sizeof h);
+    tt_close(peek);
+    if (tt_is_drive_path(image)) {
+        if (done_path) snprintf(done_path, dn, "%s", image);
+        return edit_drive(image, mfs_path, data, len, create, err, el);
+    }
     if (!memcmp(h, "conectix", 8)) {
         snprintf(
             err, el,

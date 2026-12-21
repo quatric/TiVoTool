@@ -112,6 +112,20 @@ jobs:
         run: |
           v=$(case $GITHUB_REF in (refs/tags/v*) echo ${GITHUB_REF_NAME#v} ;; (*) echo 0.0.0-dev ;; esac)
           make all test gtk VERSION=$v
+      - name: Edit and extract on a real block device
+        run: |
+          build/mkimage /tmp/d.img
+          dev=$(sudo losetup --find --show /tmp/d.img)
+          echo short > /tmp/new; echo added > /tmp/add
+          sudo env HOME=/tmp/h build/tivotool put $dev /MFS/hello.txt /tmp/new --yes
+          test "$(sudo build/tivotool cat $dev /MFS/hello.txt)" = short
+          sudo env HOME=/tmp/h sh -c "build/tivotool put $dev /MFS/hello.txt /tmp/h/.tivotool/undo/*hello.txt --yes"
+          test "$(sudo build/tivotool cat $dev /MFS/hello.txt)" = "hello from tivotool"
+          sudo env HOME=/tmp/h build/tivotool put $dev /MFS/added.txt /tmp/add --new --yes
+          sudo build/tivotool get $dev /MFS /tmp/out
+          sudo cmp /tmp/out/added.txt /tmp/add
+          sudo build/tivotool verify $dev
+          sudo losetup -d $dev
       - name: Check the GUI starts
         run: |
           rc=0; xvfb-run -a timeout 5 build/TiVoTool-gtk || rc=$?

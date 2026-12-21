@@ -113,6 +113,34 @@ static void on_open(GtkWidget *w, gpointer u)
     }
 }
 
+static void on_open_drive(GtkWidget *w, gpointer u)
+{
+    (void)w;
+    (void)u;
+    tt_drive d[16];
+    int n = tt_list_drives(d, 16);
+    if (!n) {
+        alert("No drives found", "Plug the TiVo drive in and try again. Drives in use by this computer are not listed.",
+              GTK_MESSAGE_INFO);
+        return;
+    }
+    GtkWidget *dlg = gtk_dialog_new_with_buttons("Open a TiVo drive", NULL, GTK_DIALOG_MODAL, "_Cancel",
+                                                 GTK_RESPONSE_CANCEL, "_Open", GTK_RESPONSE_YES, NULL);
+    GtkWidget *box = gtk_combo_box_text_new();
+    for (int i = 0; i < n; i++) {
+        char sz[32], line[200];
+        tt_fmt_size(d[i].size, sz, sizeof sz);
+        snprintf(line, sizeof line, "%s - %s %s", d[i].path, sz, d[i].name);
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(box), line);
+    }
+    gtk_combo_box_set_active(GTK_COMBO_BOX(box), 0);
+    gtk_container_add(GTK_CONTAINER(gtk_dialog_get_content_area(GTK_DIALOG(dlg))), box);
+    gtk_widget_show(box);
+    int r = gtk_dialog_run(GTK_DIALOG(dlg)), i = gtk_combo_box_get_active(GTK_COMBO_BOX(box));
+    gtk_widget_destroy(dlg);
+    if (r == GTK_RESPONSE_YES && i >= 0 && i < n) open_path(d[i].path);
+}
+
 static void on_info(GtkWidget *w, gpointer u)
 {
     (void)w;
@@ -400,10 +428,6 @@ static void on_replace(GtkWidget *w, gpointer u)
     int dir;
     uint64_t size;
     if (!g_img || !selected(&path, &dir, &size)) return;
-    if (dir) {
-        g_free(path);
-        return;
-    }
     if (!(tt_pref_get("edit_warning", pv, sizeof pv) && !strcmp(pv, "off"))) {
         GtkWidget *dlg = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE, "%s",
                                                 TT_EDIT_WARNING);
@@ -416,6 +440,17 @@ static void on_replace(GtkWidget *w, gpointer u)
             tt_pref_set("edit_warning", "off");
         gtk_widget_destroy(dlg);
         if (r != GTK_RESPONSE_YES) {
+            g_free(path);
+            return;
+        }
+    }
+    if (tt_is_drive_path(g_img->path)) {
+        GtkWidget *dlg = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK_CANCEL,
+                                                "%s", TT_DRIVE_WARNING);
+        gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_CANCEL);
+        int r = gtk_dialog_run(GTK_DIALOG(dlg));
+        gtk_widget_destroy(dlg);
+        if (r != GTK_RESPONSE_OK) {
             g_free(path);
             return;
         }
@@ -433,20 +468,28 @@ static void on_replace(GtkWidget *w, gpointer u)
         g_free(path);
         return;
     }
+    if (dir) { /* a folder: add the file to it */
+        char *base = g_path_get_basename(f), *full = g_strdup_printf("%s/%s", path, base);
+        g_free(base);
+        g_free(path);
+        path = full;
+    }
     g_free(f);
     char image[1100], err[300] = "", done[1100] = "";
     snprintf(image, sizeof image, "%s", g_img->path);
     tt_image_close(g_img);
     g_img = NULL;
-    int rc = tt_edit_file(image, path, data, len, NULL, done, sizeof done, err, sizeof err);
+    int rc = dir ? tt_create_file(image, path, data, len, NULL, done, sizeof done, err, sizeof err)
+                 : tt_edit_file(image, path, data, len, NULL, done, sizeof done, err, sizeof err);
     if (rc) {
         tt_sfx(TT_SFX_ERROR);
         alert("Edit failed", err, GTK_MESSAGE_ERROR);
         open_path(image);
     } else {
         open_path(done);
+        if (tt_last_undo()[0]) alert("Written to the drive; old contents saved", tt_last_undo(), GTK_MESSAGE_INFO);
         char m[1300];
-        snprintf(m, sizeof m, "Replaced %s (%lu bytes) in %s", path, (unsigned long)len, done);
+        snprintf(m, sizeof m, "%s %s (%lu bytes) in %s", dir ? "Created" : "Replaced", path, (unsigned long)len, done);
         set_status(m);
     }
     g_free(data);
@@ -468,7 +511,7 @@ static gboolean on_view_click(GtkWidget *wd, GdkEventButton *ev, gpointer u)
     g_signal_connect(b, "activate", G_CALLBACK(on_extract_all), NULL);
     gtk_widget_set_sensitive(a, g_img != NULL && tp != NULL);
     gtk_widget_set_sensitive(b, g_img != NULL);
-    GtkWidget *c = gtk_menu_item_new_with_label("Replace With File...");
+    GtkWidget *c = gtk_menu_item_new_with_label("Replace With File... (on a folder: add a file)");
     g_signal_connect(c, "activate", G_CALLBACK(on_replace), NULL);
     gtk_widget_set_sensitive(c, g_img != NULL && tp != NULL);
     gtk_menu_shell_append(GTK_MENU_SHELL(m), a);
@@ -953,6 +996,7 @@ static void on_activate(GtkApplication *app, gpointer u)
         GCallback cb;
         int check;
     } mi[] = {{fm, "Open Image...", G_CALLBACK(on_open), 0},
+              {fm, "Open Drive...", G_CALLBACK(on_open_drive), 0},
               {fm, "Image Information", G_CALLBACK(on_info), 0},
               {fm, "Extract Selected...", G_CALLBACK(on_extract), 0},
               {fm, "Extract All...", G_CALLBACK(on_extract_all), 0},
@@ -980,6 +1024,7 @@ static void on_activate(GtkApplication *app, gpointer u)
     GtkWidget *tb = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_widget_set_margin_start(tb, 8);
     btn(tb, "Open Image...", G_CALLBACK(on_open));
+    btn(tb, "Open Drive...", G_CALLBACK(on_open_drive));
     btn(tb, "Extract...", G_CALLBACK(on_extract));
     btn(tb, "View Recording", G_CALLBACK(on_view));
     btn(tb, "Back Up...", G_CALLBACK(on_backup));
@@ -1039,6 +1084,7 @@ static void on_open_files(GApplication *app, GFile **files, int n, const char *h
 
 int main(int argc, char **argv)
 {
+    tt_elevate_drives = 1;
     GtkApplication *app = gtk_application_new("com.quatric.TiVoTool", G_APPLICATION_HANDLES_OPEN);
     g_signal_connect(app, "activate", G_CALLBACK(on_activate), NULL);
     g_signal_connect(app, "open", G_CALLBACK(on_open_files), NULL);

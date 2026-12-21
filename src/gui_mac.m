@@ -135,6 +135,28 @@ void tt_mac_tivo_show(void);
     tt_discord_presence("Browsing a TiVo image", img->fmt);
 }
 
+/* Open Drive...: browse a plugged-in drive directly; macOS asks for the password */
+- (void)openDrive:(id)s
+{
+    if (busy) return;
+    tt_drive dr[32];
+    int n = tt_list_drives(dr, 32);
+    if (!n) { [self alert:@"No drives found" text:@"Plug the TiVo drive in (by USB, for example) and try again. Drives with mounted volumes are not listed."]; return; }
+    NSPopUpButton *pop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 380, 26) pullsDown:NO];
+    for (int i = 0; i < n; i++) {
+        char sz[32];
+        tt_fmt_size(dr[i].size, sz, sizeof sz);
+        [pop addItemWithTitle:[NSString stringWithFormat:@"%s - %s%s%s", dr[i].path, sz, dr[i].name[0] ? " - " : "", dr[i].name]];
+    }
+    NSAlert *a = [[NSAlert alloc] init];
+    [a setMessageText:@"Open a TiVo drive"];
+    [a setInformativeText:@"Browse and extract without changing anything. Writing asks again first."];
+    [a setAccessoryView:pop];
+    [a addButtonWithTitle:@"Open"];
+    [a addButtonWithTitle:@"Cancel"];
+    if ([a runModal] != NSAlertFirstButtonReturn) return;
+    [self openPath:[NSString stringWithUTF8String:dr[[pop indexOfSelectedItem]].path]];
+}
 - (void)openImage:(id)s
 {
     NSOpenPanel *op = [NSOpenPanel openPanel];
@@ -329,6 +351,14 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
         if ([[a suppressionButton] state] == NSOnState && r == NSAlertFirstButtonReturn) tt_pref_set("edit_warning", "off");
         if (r != NSAlertFirstButtonReturn) return;
     }
+    if (tt_is_drive_path(img->path)) {
+        NSAlert *w = [[NSAlert alloc] init];
+        [w setMessageText:@"Write to this drive?"];
+        [w setInformativeText:[NSString stringWithUTF8String:TT_DRIVE_WARNING]];
+        [w addButtonWithTitle:@"Cancel"]; /* the default */
+        [w addButtonWithTitle:@"Write to Drive"];
+        if ([w runModal] != NSAlertSecondButtonReturn) return;
+    }
     NSOpenPanel *op = [NSOpenPanel openPanel];
     [op setPrompt:create ? @"Create From This File" : @"Replace With This File"];
     if ([op runModal] != NSFileHandlingPanelOKButton) return;
@@ -343,6 +373,7 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
                     : tt_edit_file([image fileSystemRepresentation], [mp UTF8String], [d bytes], [d length], NULL, done, sizeof done, err, sizeof err);
     if (rc) { tt_sfx(TT_SFX_ERROR); [self alert:create ? @"Create failed" : @"Edit failed" text:[NSString stringWithUTF8String:err]]; [self openPath:image]; return; }
     [self openPath:[NSString stringWithUTF8String:done]];
+    if (tt_last_undo()[0]) [self alert:@"Written to the drive" text:[NSString stringWithFormat:@"The old contents are saved in %s", tt_last_undo()]];
     [self setStatus:[NSString stringWithFormat:@"%@ %@ (%lu bytes) in %s", create ? @"Created" : @"Replaced", create ? newName : n->name, (unsigned long)[d length], done]];
 }
 /* right-click menu: the row under the pointer becomes the selection first */
@@ -587,6 +618,7 @@ static void *serve_thread(void *p)
     [bar_ addItem:fileItem];
     NSMenu *fm = [[NSMenu alloc] initWithTitle:@"File"];
     [fm addItemWithTitle:@"Open Image..." action:@selector(openImage:) keyEquivalent:@"o"];
+    [fm addItemWithTitle:@"Open Drive..." action:@selector(openDrive:) keyEquivalent:@"d"];
     [fm addItemWithTitle:@"Image Information" action:@selector(showInfo:) keyEquivalent:@"i"];
     [fm addItemWithTitle:@"Extract Selected..." action:@selector(extract:) keyEquivalent:@"e"];
     [fm addItemWithTitle:@"Extract All..." action:@selector(extractAll:) keyEquivalent:@""];
@@ -733,6 +765,7 @@ static void progress_cb(void *ud, uint64_t done, uint64_t total)
 
 int main(void)
 {
+    tt_elevate_drives = 1;
     @autoreleasepool {
         NSApplication *app = [TTApplication sharedApplication];
         TTApp *d = [[TTApp alloc] init];

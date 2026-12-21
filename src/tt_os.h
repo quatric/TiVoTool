@@ -55,6 +55,10 @@ static inline int64_t tt_pwrite(tt_fd f, const void *b, size_t n, uint64_t off)
     if (!WriteFile(f, b, (DWORD)n, &r, &o)) return -1;
     return r;
 }
+static inline int tt_fd_sync(tt_fd f)
+{
+    return FlushFileBuffers(f) ? 0 : -1;
+}
 static inline int64_t tt_fd_size(tt_fd f)
 {
     LARGE_INTEGER l;
@@ -124,6 +128,13 @@ static inline int64_t tt_pread(tt_fd f, void *b, size_t n, uint64_t off)
 static inline int64_t tt_pwrite(tt_fd f, const void *b, size_t n, uint64_t off)
 {
     return pwrite(f, b, n, (off_t)off);
+}
+static inline int tt_fd_sync(tt_fd f)
+{
+#ifdef __APPLE__
+    if (!ioctl(f, DKIOCSYNCHRONIZECACHE)) return 0;
+#endif
+    return fsync(f);
 }
 static inline int64_t tt_fd_size(tt_fd f)
 {

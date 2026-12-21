@@ -65,6 +65,12 @@ Real TBK3 backups open and browse (checked against a 1.2 GB TiVo HD XL `.bak`, w
 
 See [CREDITS.md](CREDITS.md). TiVoTool is licensed GPL-3.0-or-later (see LICENSE).
 
+## Working on a plugged-in drive
+
+`tivotool drives` lists drives, and `ls`, `get` (files and folders) and `put` take a drive path in place of an image: `/dev/diskN` on macOS, `/dev/sdX` on Linux, `\\.\PhysicalDriveN` on Windows (run as root or administrator). In the apps use File > Open Drive: macOS and Linux ask for your password, Windows offers to restart as administrator. In the apps, Replace With File on a folder adds a new file.
+
+A drive edit unmounts the drive, saves the file's old contents in `~/.tivotool/undo/`, writes, flushes, and reads the file back. The limits of image editing still apply: a replacement must fit the space the file already has, a new file holds at most 452 bytes and cannot be removed, and the transaction log is not touched. **Back the whole drive up first.** Tested on virtual disks (512-byte and 4K sectors), not on a physical TiVo drive, and no edited drive has been booted.
+
 ## Editing
 
 `tivotool put <image|vhd|tbk|bak> <mfs path> <file>` replaces the contents of an existing MFS file (plain files and database objects such as `/MFS/ApgBoot`). The new data must fit the space the file already has; growing a file is not supported, and the transaction log is not touched. Raw images and fixed VHDs are edited in place. `.tbk`/`.bak` backups are restored to a temporary image, edited, and written as a new `<name>-edited` backup; the original is never changed. Dynamic VHDs and TBK3 backups are refused.

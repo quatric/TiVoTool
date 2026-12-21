@@ -78,7 +78,18 @@ static int file_wr(tt_src *s, uint64_t off, const void *buf, size_t n)
     const unsigned char *b = buf;
     if (f->dev) {
         uint32_t bs = f->bs ? f->bs : 512;
-        if (off % bs || n % bs) return -1;
+        if (off % bs || n % bs) {
+            /* MFS writes 512-byte sectors; a 4K drive needs the whole block around them rewritten */
+            uint64_t a0 = off - off % bs, a1 = (off + n + bs - 1) / bs * bs;
+            unsigned char *t = malloc((size_t)(a1 - a0));
+            int rc = -1;
+            if (t && !file_rd(s, a0, t, (size_t)(a1 - a0))) {
+                memcpy(t + (off - a0), buf, n);
+                rc = file_wr(s, a0, t, (size_t)(a1 - a0));
+            }
+            free(t);
+            return rc;
+        }
     }
     while (n) {
         int64_t r = tt_pwrite(f->fd, b, n, off);
@@ -106,6 +117,10 @@ void tt_src_nocache(tt_src *s)
 tt_src *tt_src_file(const char *path, int rw)
 {
     tt_fd fd = tt_fd_open(path, rw);
+#ifndef _WIN32
+    if (fd == TT_BADFD && tt_elevate_drives && (errno == EACCES || errno == EPERM) && tt_is_drive_path(path))
+        fd = tt_elevated_fd(path);
+#endif
     if (fd == TT_BADFD) return NULL;
     fsrc *f = calloc(1, sizeof *f);
     tt_src *s = calloc(1, sizeof *s);
@@ -711,7 +726,7 @@ tt_src *tt_src_zip(tt_src *u, char *name, size_t nl)
 #include <sys/mount.h>
 /* "diskutil info /dev/diskN" (text, present since Mac OS X 10.3): the media name, and whether it is an internal
  * disk. An IDE or SATA drive in the Mac itself counts as internal, so that is only a label, not a reason to hide it. */
-static void drive_info(int n, char *name, size_t nn, int *internal)
+static void drive_info(int n, char *name, size_t nn, int *internal, uint64_t *size)
 {
     char cmd[80], line[256];
     snprintf(cmd, sizeof cmd, "diskutil info /dev/disk%d 2>/dev/null", n);
@@ -728,6 +743,10 @@ static void drive_info(int n, char *name, size_t nn, int *internal)
         char *key = line;
         while (*key == ' ')
             key++;
+        char *paren = strchr(c, '(');
+        unsigned long long by;
+        if ((!strcmp(key, "Disk Size") || !strcmp(key, "Total Size")) && paren && sscanf(paren, "(%llu", &by) == 1)
+            *size = by;
         if (!strcmp(key, "Internal") && !strncmp(c, "Yes", 3)) *internal = 1;             /* Mac OS X 10.3 to 10.4 */
         if (!strcmp(key, "Device Location") && !strncmp(c, "Internal", 8)) *internal = 1; /* later */
         if ((!strcmp(key, "Device / Media Name") || !strcmp(key, "Media Name")) && !name[0])
@@ -776,7 +795,7 @@ int tt_list_drives(tt_drive *d, int max)
         memset(x, 0, sizeof *x);
         snprintf(x->path, sizeof x->path, "%s", p);
         int internal = 0;
-        drive_info(i, x->name, sizeof x->name, &internal);
+        drive_info(i, x->name, sizeof x->name, &internal, &x->size);
         if (internal) {
             size_t l = strlen(x->name);
             snprintf(x->name + l, sizeof x->name - l, "%s(internal)", l ? " " : "");
@@ -791,12 +810,5 @@ int tt_list_drives(tt_drive *d, int max)
         cnt++;
     }
     return cnt;
-}
-#else
-int tt_list_drives(tt_drive *d, int max)
-{
-    (void)d;
-    (void)max;
-    return 0;
 }
 #endif

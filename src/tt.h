@@ -273,6 +273,18 @@ typedef struct {
     uint64_t size;
 } tt_drive;
 int tt_list_drives(tt_drive *d, int max);
+/* tt_live.c: working on a plugged-in drive */
+extern int tt_elevate_drives; /* GUIs: ask for the password when a drive needs it */
+#define TT_DRIVE_WARNING                                                                                               \
+    "This writes to the drive itself. A mistake or an unplug can leave the TiVo unable to start, so "                  \
+    "back the whole drive up first. The old contents of a replaced file are saved for undo; a new "                    \
+    "file cannot be removed again."
+int tt_is_drive_path(const char *path);
+int tt_fd_from_helper(char *const argv[]);
+int tt_fd_pass(const char *path);
+int tt_elevated_fd(const char *path);
+int tt_save_undo(const char *mfs_path, const void *data, size_t len, char *out, size_t n);
+const char *tt_last_undo(void); /* where the last drive edit kept the old contents, or "" */
 /* macOS: raw drives need root. tt_priv_needed says so; tt_priv_copy asks for the administrator's password and runs the
  * bundled tivotool-cli backup/restore with those rights (progress as pct/100; 0 ok, -2 cancelled, -1 error). */
 int tt_priv_needed(const char *a, const char *b);
