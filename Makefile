@@ -13,6 +13,10 @@ ifeq ($(UNAME_S),Darwin)
   CFLAGS     += $(ARCHFLAGS)
   LDFLAGS    += $(ARCHFLAGS)
 endif
+ifeq ($(UNAME_S),Linux)
+  # strcasestr: without its declaration the pointer is truncated and the HTTP servers crash
+  CFLAGS     += -D_GNU_SOURCE
+endif
 ifeq ($(FUSE),1)
   ifeq ($(UNAME_S),Darwin)
     CFLAGS  += -DHAVE_FUSE -I/usr/local/include/fuse -D_DARWIN_USE_64_BIT_INODE
@@ -91,7 +95,7 @@ $(BUILD)/TiVoTool-gtk: $(COREOBJ) src/gui_gtk.c src/remote_layout.h src/remote_i
 WINCC    ?= x86_64-w64-mingw32-gcc
 WINFLAGS  = -O2 -Wall -Wextra -std=gnu11 -Isrc -DTT_VERSION=\"$(VERSION)\" -DAPP_VERSION=\"$(VERSION)\" -D_FILE_OFFSET_BITS=64
 WINSRC    = $(patsubst %,src/%.c,$(filter-out tt_http_mac,$(CORE)))
-WINLIBS   = -static -lz -lws2_32 -lwininet -lcomctl32 -lcomdlg32 -lshell32 -lole32 -luuid -lwinmm -lgdi32 -ladvapi32
+WINLIBS   = -static -lz -lws2_32 -lwininet -lcomctl32 -lcomdlg32 -lshell32 -lole32 -luuid -lwinmm -lgdi32 -lmsimg32 -ladvapi32
 win: | $(BUILD)
 	$(WINCC) $(WINFLAGS) $(WINSRC) src/tt_cli.c $(WINLIBS) -o $(BUILD)/tivotool-cli.exe
 	$(WINCC) $(WINFLAGS) $(WINSRC) src/gui_win32.c src/gui_win32_tivo.c src/updater.c src/updater_win.c -mwindows $(WINLIBS) -o $(BUILD)/TiVoTool.exe
