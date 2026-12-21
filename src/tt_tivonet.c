@@ -1501,10 +1501,10 @@ static int64_t he_vint(const uint8_t *b, size_t n, size_t *o)
     while (*o < n) {
         ch = b[(*o)++];
         if (ch & 0x80) break;
-        v += (int64_t)ch << sh;
+        if (sh < 56) v += (int64_t)ch << sh;
         sh += 7;
     }
-    v += (int64_t)(ch & 0x3f) << sh;
+    if (sh < 57) v += (int64_t)(ch & 0x3f) << sh;
     return (ch & 0x40) ? -v : v;
 }
 #define HME_STREAM_BASE 2048
@@ -1686,15 +1686,15 @@ static uint64_t he_vuint(const uint8_t *b, size_t n, size_t *o)
     while (*o < n) {
         ch = b[(*o)++];
         if (ch & 0x80) break;
-        v += (uint64_t)ch << sh;
+        if (sh < 64) v += (uint64_t)ch << sh;
         sh += 7;
     }
-    return v + ((uint64_t)(ch & 0x7f) << sh);
+    return sh < 64 ? v + ((uint64_t)(ch & 0x7f) << sh) : v;
 }
 static int he_string(const uint8_t *b, size_t n, size_t *o, char *out, size_t on)
 {
     uint64_t l = he_vuint(b, n, o);
-    if (*o + l > n) return -1;
+    if (l > n - *o) return -1; /* this way round, so a huge length can't wrap */
     snprintf(out, on, "%.*s", (int)(l < on - 1 ? l : on - 1), (const char *)b + *o);
     *o += (size_t)l;
     return 0;
@@ -1866,7 +1866,9 @@ static void hp_end(hmo *h, hplay *p, int finished) /* remember (or forget, at th
 }
 static void hme_session(hmo *h, sock_t c, const char *hostport)
 {
-    static hitem items[1024];
+    /* one list per connection: each has its own thread, and two TiVos may browse at once */
+    hitem *items = calloc(1024, sizeof *items);
+    if (!items) return;
     char rel[1024] = "";
     int n = hme_load(h, rel, items, 1024), sel = 0, tid = 4000;
     struct timeval tv = {3600, 0};
@@ -1874,7 +1876,10 @@ static void hme_session(hmo *h, sock_t c, const char *hostport)
     h_send(c, "HTTP/1.1 200 OK\r\nContent-Type: application/x-hme\r\nConnection: close\r\n\r\n", 71);
     h_send(c, "SBTV\0\0\0\x31", 8); /* protocol 0.49 */
     uint8_t ans[8];
-    if (hme_recv(c, ans, 8) || memcmp(ans, "SBTV", 4)) return;
+    if (hme_recv(c, ans, 8) || memcmp(ans, "SBTV", 4)) {
+        free(items);
+        return;
+    }
     hbuf x;
     hme_color(c, C_BG, 0xFF101018u);
     hme_color(c, C_FG, 0xFFFFFFFFu);
@@ -2113,6 +2118,7 @@ static void hme_session(hmo *h, sock_t c, const char *hostport)
         if (redraw) hme_menu(c, rel, items, n, sel, &tid, h->name);
     }
     hp_end(h, &pl, 0); /* the TiVo left mid-video: keep the position */
+    free(items);
 }
 
 /* announce and answer for _tivo-hme._tcp so the app shows up in the TiVo's list of HME applications */
