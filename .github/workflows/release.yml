@@ -57,8 +57,76 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: macos-legacy, path: out/* }
 
+  windows:
+    # 64-bit and 32-bit Windows, cross-built with mingw-w64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 libz-mingw-w64-dev nsis
+      - name: Build and package
+        run: |
+          v=$(case $GITHUB_REF in (refs/tags/v*) echo ${GITHUB_REF_NAME#v} ;; (*) echo 0.0.0-dev ;; esac)
+          mkdir -p out
+          for a in x86_64:x86_64 x86:i686; do
+            arch=${a%:*}; n=TiVoTool-$arch-windows-gnu
+            make win WINCC=${a#*:}-w64-mingw32-gcc BUILD=build/$arch VERSION=$v
+            mkdir -p dist/$n
+            cp build/$arch/TiVoTool.exe build/$arch/tivotool-cli.exe README.md dist/$n/
+            cp LICENSE dist/$n/LICENSE.txt
+            (cd dist && zip -qr ../out/$n.zip $n)
+            makensis -V2 -DARCH=$arch -DVERSION=$v -DSRC="$PWD/dist/$n" \
+              -DOUTFILE="$PWD/out/TiVoTool-$arch-windows-setup.exe" installer/windows.nsi
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: out/* }
+
+  windows-test:
+    # run the built binaries on real Windows, including a silent install
+    needs: windows
+    runs-on: windows-latest
+    strategy:
+      matrix: { arch: [x86_64, x86] }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: out }
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive out/TiVoTool-${{ matrix.arch }}-windows-gnu.zip zip
+          & zip/*/tivotool-cli.exe version
+          if ($LASTEXITCODE -ne 0) { throw "tivotool-cli failed: $LASTEXITCODE" }
+          $p = Start-Process out/TiVoTool-${{ matrix.arch }}-windows-setup.exe '/S','/D=C:\tt' -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or -not (Test-Path C:\tt\TiVoTool.exe)) { throw 'install failed' }
+          $g = Start-Process C:\tt\TiVoTool.exe -PassThru
+          Start-Sleep 5
+          if ($g.HasExited) { throw "GUI exited: $($g.ExitCode)" }
+          $g.Kill()
+
+  linux:
+    runs-on: ubuntu-22.04 # oldest hosted runner, so the binaries load on older distributions
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev zlib1g-dev pkg-config xvfb
+      - name: Build and test
+        run: |
+          v=$(case $GITHUB_REF in (refs/tags/v*) echo ${GITHUB_REF_NAME#v} ;; (*) echo 0.0.0-dev ;; esac)
+          make all test gtk VERSION=$v
+      - name: Check the GUI starts
+        run: |
+          rc=0; xvfb-run -a timeout 5 build/TiVoTool-gtk || rc=$?
+          test $rc -eq 124
+      - name: Package
+        run: |
+          n=TiVoTool-x86_64-linux-gnu
+          mkdir -p out dist/$n
+          cp build/TiVoTool-gtk dist/$n/TiVoTool
+          cp build/tivotool README.md LICENSE dist/$n/
+          tar -C dist -czf out/$n.tar.gz $n
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: out/* }
+
   release:
-    needs: [macos, macos-legacy]
+    needs: [macos, macos-legacy, windows, windows-test, linux]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
