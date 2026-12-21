@@ -85,6 +85,7 @@ jobs:
     needs: windows
     runs-on: windows-latest
     strategy:
+      fail-fast: false
       matrix: { arch: [x86_64, x86] }
     steps:
       - uses: actions/download-artifact@v4
@@ -93,7 +94,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Expand-Archive out/TiVoTool-${{ matrix.arch }}-windows-gnu.zip zip
-          & zip/*/tivotool-cli.exe version
+          & ./zip/TiVoTool-${{ matrix.arch }}-windows-gnu/tivotool-cli.exe version
           if ($LASTEXITCODE -ne 0) { throw "tivotool-cli failed: $LASTEXITCODE" }
           $p = Start-Process out/TiVoTool-${{ matrix.arch }}-windows-setup.exe '/S','/D=C:\tt' -Wait -PassThru
           if ($p.ExitCode -ne 0 -or -not (Test-Path C:\tt\TiVoTool.exe)) { throw 'install failed' }
