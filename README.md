@@ -67,7 +67,7 @@ See [CREDITS.md](CREDITS.md). TiVoTool is licensed GPL-3.0-or-later (see LICENSE
 
 ## Working on a plugged-in drive
 
-`tivotool drives` lists drives, and `ls`, `get` (files and folders) and `put` take a drive path in place of an image: `/dev/diskN` on macOS, `/dev/sdX` on Linux, `\\.\PhysicalDriveN` on Windows (run as root or administrator). In the apps use File > Open Drive: macOS and Linux ask for your password, Windows offers to restart as administrator. In the apps, Replace With File on a folder adds a new file.
+`tivotool drives` lists drives, and `ls`, `get` (files and folders) and `put` take a drive path in place of an image: `/dev/diskN` on macOS, `/dev/sdX` on Linux, `\\.\PhysicalDriveN` on Windows (run as root or administrator). In the apps use File > Open Drive: macOS and Linux ask for your password, Windows offers to restart as administrator. In the apps, right-click and choose Write: on a file it replaces the contents, on a folder it adds a file.
 
 A drive edit unmounts the drive, saves the file's old contents in `~/.tivotool/undo/`, writes, flushes, and reads the file back. The limits of image editing still apply: a replacement must fit the space the file already has, a new file holds at most 452 bytes and cannot be removed, and the transaction log is not touched. Those size limits are for MFS.
 
@@ -77,6 +77,6 @@ Linux partitions (the folders such as `2-Linux root`) take replacements of any s
 
 `tivotool put <image|vhd|tbk|bak> <mfs path> <file>` replaces the contents of an existing MFS file (plain files and database objects such as `/MFS/ApgBoot`). The new data must fit the space the file already has; growing a file is not supported, and the transaction log is not touched. Raw images and fixed VHDs are edited in place. `.tbk`/`.bak` backups are restored to a temporary image, edited, and written as a new `<name>-edited` backup; the original is never changed. Dynamic VHDs and TBK3 backups are refused.
 
-Before any edit you are asked: "Later Series 2 and up need a modification to the PROM chip in order to load some of the modified assets. Are you sure you want to do this?" The GUIs (right-click a file, Replace With File...) have a "Don't tell me this again" box, remembered in `~/.tivotool/settings`; the CLI takes `--yes`, or `edit_warning=off` in that file.
+Before any edit you are asked: "Later Series 2 and up need a modification to the PROM chip in order to load some of the modified assets. Are you sure you want to do this?" The GUIs (right-click, Write...) have a "Don't tell me this again" box, remembered in `~/.tivotool/settings`; the CLI takes `--yes`, or `edit_warning=off` in that file.
 
 Tested on a synthetic image and a real DVR image (same-content replace); the macOS/GTK/Windows menus compile but the dialogs have not been clicked through, and nothing has been booted on a TiVo.

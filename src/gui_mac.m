@@ -329,7 +329,7 @@ static int g_enc_answer; /* 0 not asked yet, 1 extract encrypted ones, -1 skip t
         });
     });
 }
-/* Write File to MFS...: edit an MFS file in place (see tt_edit_file). Warns first; the box remembers "don't tell me again". */
+/* Write...: edit a file in place (see tt_edit_file). Warns first; the box remembers "don't tell me again". */
 - (void)replaceFile:(id)s
 {
     TTNode *n = [self selected];
@@ -624,7 +624,7 @@ static void *serve_thread(void *p)
     [fm addItemWithTitle:@"Extract All..." action:@selector(extractAll:) keyEquivalent:@""];
     [fm addItemWithTitle:@"Back Up..." action:@selector(backup:) keyEquivalent:@"b"];
     [fm addItemWithTitle:@"Restore..." action:@selector(restore:) keyEquivalent:@"r"];
-    [fm addItemWithTitle:@"Write File to MFS (replace, or new in a folder)..." action:@selector(replaceFile:) keyEquivalent:@""];
+    [fm addItemWithTitle:@"Write..." action:@selector(replaceFile:) keyEquivalent:@""];
     [fm addItemWithTitle:@"TiVo Remote and Recordings..." action:@selector(tivoWindow:) keyEquivalent:@"t"];
     [fileItem setSubmenu:fm];
     [NSApp setMainMenu:bar_];
@@ -651,7 +651,7 @@ static void *serve_thread(void *p)
     [cv addSubview:logo];
     struct { NSString *t; SEL a; CGFloat w; } bt[] = {
         {@"Open Image...", @selector(openImage:), 110}, {@"Extract...", @selector(extract:), 90}, {@"View Recording", @selector(viewSelected:), 120},
-        {@"Back Up...", @selector(backup:), 92}, {@"Restore...", @selector(restore:), 92}, {@"Write File...", @selector(replaceFile:), 110}, {@"Share", @selector(serve:), 70}, {@"Info", @selector(showInfo:), 60}, {@"TiVo...", @selector(tivoWindow:), 80}};
+        {@"Back Up...", @selector(backup:), 92}, {@"Restore...", @selector(restore:), 92}, {@"Write...", @selector(replaceFile:), 110}, {@"Share", @selector(serve:), 70}, {@"Info", @selector(showInfo:), 60}, {@"TiVo...", @selector(tivoWindow:), 80}};
     CGFloat x = 56;
     for (unsigned i = 0; i < sizeof bt / sizeof bt[0]; i++) {
         NSButton *b = [self button:bt[i].t action:bt[i].a x:x w:bt[i].w];
@@ -679,7 +679,7 @@ static void *serve_thread(void *p)
     [cm addItem:[NSMenuItem separatorItem]];
     [cm addItemWithTitle:@"View Recording" action:@selector(viewSelected:) keyEquivalent:@""];
     [cm addItem:[NSMenuItem separatorItem]];
-    [cm addItemWithTitle:@"Write File to MFS..." action:@selector(replaceFile:) keyEquivalent:@""];
+    [cm addItemWithTitle:@"Write..." action:@selector(replaceFile:) keyEquivalent:@""];
     for (NSMenuItem *mi in [cm itemArray]) [mi setTarget:self];
     [outline setMenu:cm];
     [outline setDataSource:self];

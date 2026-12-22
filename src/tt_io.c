@@ -5,6 +5,9 @@
 #include "tt_os.h"
 
 #include <errno.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,13 +34,38 @@ void tt_close(tt_src *s)
 }
 
 /* ------------------------------------------------------------------ file */
+/* A plugged-in drive is read uncached, and walking a filesystem asks for one small block at a time: keep recently
+ * read stretches and read ahead. Images are cached by the OS already. */
+#define CBLK  (128u << 10)
+#define CSLOT 64
+#ifdef _WIN32
+typedef CRITICAL_SECTION tt_lock;
+#define lock_init(l) InitializeCriticalSection(l)
+#define lock(l)      EnterCriticalSection(l)
+#define unlock(l)    LeaveCriticalSection(l)
+#define lock_free(l) DeleteCriticalSection(l)
+#else
+typedef pthread_mutex_t tt_lock;
+#define lock_init(l) pthread_mutex_init(l, NULL)
+#define lock(l)      pthread_mutex_lock(l)
+#define unlock(l)    pthread_mutex_unlock(l)
+#define lock_free(l) pthread_mutex_destroy(l)
+#endif
+typedef struct {
+    uint64_t at, used;
+    size_t len; /* 0: empty */
+    unsigned char *p;
+} cslot;
 typedef struct {
     tt_fd fd;
     int dev;
     uint32_t bs; /* device block size */
+    tt_lock lk;
+    uint64_t tick;
+    cslot c[CSLOT];
 } fsrc;
 
-static int file_rd(tt_src *s, uint64_t off, void *buf, size_t n)
+static int raw_rd(tt_src *s, uint64_t off, void *buf, size_t n)
 {
     fsrc *f = s->p;
     unsigned char *b = buf;
@@ -72,6 +100,64 @@ static int file_rd(tt_src *s, uint64_t off, void *buf, size_t n)
     free(tmp);
     return rc;
 }
+/* the cached stretch starting at "at", read if need be; NULL when the drive will not give the whole of it */
+static cslot *cached(tt_src *s, uint64_t at)
+{
+    fsrc *f = s->p;
+    cslot *old = &f->c[0];
+    for (int i = 0; i < CSLOT; i++) {
+        cslot *c = &f->c[i];
+        if (c->len && c->at == at) {
+            c->used = ++f->tick;
+            return c;
+        }
+        if (!c->len || (old->len && c->used < old->used)) old = c;
+    }
+    size_t len = CBLK;
+    if (s->size > 0 && at + len > (uint64_t)s->size) len = (size_t)((uint64_t)s->size - at);
+    if (!old->p) old->p = malloc(CBLK);
+    old->len = 0;
+    if (!old->p || raw_rd(s, at, old->p, len)) return NULL;
+    old->at = at;
+    old->len = len;
+    old->used = ++f->tick;
+    return old;
+}
+static int dev_rd(tt_src *s, uint64_t off, void *buf, size_t n)
+{
+    fsrc *f = s->p;
+    if (n >= CBLK || (s->size > 0 && (off > (uint64_t)s->size || n > (uint64_t)s->size - off)))
+        return raw_rd(s, off, buf, n); /* big reads are efficient as they are */
+    unsigned char *b = buf;
+    int rc = 0;
+    lock(&f->lk);
+    while (n && !rc) {
+        uint64_t at = off - off % CBLK;
+        size_t in = (size_t)(off - at), take = CBLK - in < n ? CBLK - in : n;
+        cslot *c = cached(s, at);
+        if (c && in + take <= c->len)
+            memcpy(b, c->p + in, take);
+        else
+            rc = raw_rd(s, off, b, take); /* a bad sector nearby must not fail this read */
+        b += take;
+        off += take;
+        n -= take;
+    }
+    unlock(&f->lk);
+    return rc;
+}
+static int file_rd(tt_src *s, uint64_t off, void *buf, size_t n)
+{
+    return ((fsrc *)s->p)->dev ? dev_rd(s, off, buf, n) : raw_rd(s, off, buf, n);
+}
+/* forget what a write is about to change */
+static void uncache(fsrc *f, uint64_t off, size_t n)
+{
+    lock(&f->lk);
+    for (int i = 0; i < CSLOT; i++)
+        if (f->c[i].len && f->c[i].at < off + n && off < f->c[i].at + f->c[i].len) f->c[i].len = 0;
+    unlock(&f->lk);
+}
 static int file_wr(tt_src *s, uint64_t off, const void *buf, size_t n)
 {
     fsrc *f = s->p;
@@ -91,19 +177,31 @@ static int file_wr(tt_src *s, uint64_t off, const void *buf, size_t n)
             return rc;
         }
     }
+    /* cleared again afterwards: another thread may have cached the old bytes while they were being written */
+    if (f->dev) uncache(f, off, n);
+    uint64_t at = off;
+    size_t all = n;
+    int rc = 0;
     while (n) {
         int64_t r = tt_pwrite(f->fd, b, n, off);
-        if (r <= 0) return -1;
+        if (r <= 0) {
+            rc = -1;
+            break;
+        }
         b += r;
         off += r;
         n -= (size_t)r;
     }
-    return 0;
+    if (f->dev) uncache(f, at, all);
+    return rc;
 }
 static void file_cl(tt_src *s)
 {
     fsrc *f = s->p;
     tt_fd_close(f->fd);
+    for (int i = 0; i < CSLOT; i++)
+        free(f->c[i].p);
+    lock_free(&f->lk);
     free(f);
 }
 void tt_src_nocache(tt_src *s)
@@ -123,6 +221,7 @@ tt_src *tt_src_file(const char *path, int rw)
 #endif
     if (fd == TT_BADFD) return NULL;
     fsrc *f = calloc(1, sizeof *f);
+    lock_init(&f->lk);
     tt_src *s = calloc(1, sizeof *s);
     f->fd = fd;
     f->dev = tt_fd_is_device(fd, &s->size, &f->bs);
@@ -140,6 +239,7 @@ tt_src *tt_src_create(const char *path, int64_t size)
     if (fd == TT_BADFD) return NULL;
     if (size > 0) tt_fd_truncate(fd, size);
     fsrc *f = calloc(1, sizeof *f);
+    lock_init(&f->lk);
     tt_src *s = calloc(1, sizeof *s);
     f->fd = fd;
     s->size = size > 0 ? size : (int64_t)tt_fd_size(fd);

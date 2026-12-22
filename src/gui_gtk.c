@@ -419,7 +419,7 @@ static void on_extract_all(GtkWidget *w, gpointer u)
     g_free(to);
     start_job(j, "Extracting everything...");
 }
-/* Replace With File...: warn (with a "Don't tell me this again" box), pick a file, edit the image */
+/* Write...: warn (with a "Don't tell me this again" box), pick a file, edit the image */
 static void on_replace(GtkWidget *w, gpointer u)
 {
     (void)w;
@@ -511,7 +511,7 @@ static gboolean on_view_click(GtkWidget *wd, GdkEventButton *ev, gpointer u)
     g_signal_connect(b, "activate", G_CALLBACK(on_extract_all), NULL);
     gtk_widget_set_sensitive(a, g_img != NULL && tp != NULL);
     gtk_widget_set_sensitive(b, g_img != NULL);
-    GtkWidget *c = gtk_menu_item_new_with_label("Replace With File... (on a folder: add a file)");
+    GtkWidget *c = gtk_menu_item_new_with_label("Write...");
     g_signal_connect(c, "activate", G_CALLBACK(on_replace), NULL);
     gtk_widget_set_sensitive(c, g_img != NULL && tp != NULL);
     gtk_menu_shell_append(GTK_MENU_SHELL(m), a);
