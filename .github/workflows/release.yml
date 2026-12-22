@@ -118,7 +118,7 @@ jobs:
         run: |
           build/mkimage /tmp/d.img
           dev=$(sudo losetup --find --show /tmp/d.img)
-          echo short > /tmp/new; echo added > /tmp/add
+          echo short > /tmp/new; echo added > /tmp/add; mkdir -p /tmp/h
           sudo env HOME=/tmp/h build/tivotool put $dev /MFS/hello.txt /tmp/new --yes
           test "$(sudo build/tivotool cat $dev /MFS/hello.txt)" = short
           sudo env HOME=/tmp/h sh -c "build/tivotool put $dev /MFS/hello.txt /tmp/h/.tivotool/undo/*hello.txt --yes"
