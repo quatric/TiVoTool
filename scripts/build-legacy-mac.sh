@@ -64,7 +64,7 @@ if [ ! -d "$B/zlib-$ZV" ]; then
 fi
 ZSRC="adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil"
 
-CORE="tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet"
+CORE="tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet tt_live"
 FRAMEWORKS="-framework CoreFoundation -framework Security -framework CoreServices"
 
 for arch in ppc i386; do
