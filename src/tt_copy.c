@@ -1285,19 +1285,26 @@ static int edit_impl(const char *image, const char *mfs_path, const void *data, 
         if (done_path) snprintf(done_path, dn, "%s", image);
         return edit_in_disk(image, mfs_path, data, len, create, err, el);
     }
-    /* a backup: restore to a temporary image beside it, edit that, write a new backup, remove the temporary image */
+    /* A backup cannot be changed where it is. Restoring a whole drive for every write is slow, so it is done once:
+     * <name>-edited.img is the working copy, and later writes change that file in place. With out_backup the result
+     * is packed into a new backup instead. */
     char out[1100], tmp[1100], base[1000], *dot;
-    if (out_backup)
+    if (out_backup) {
         snprintf(out, sizeof out, "%s", out_backup);
-    else {
+        snprintf(tmp, sizeof tmp, "%s.editing.img", out);
+    } else {
         snprintf(base, sizeof base, "%s", image);
         dot = strrchr(base, '.');
-        char ext[16];
-        snprintf(ext, sizeof ext, "%s", dot ? dot : ".tbk");
-        if (dot) *dot = 0;
-        snprintf(out, sizeof out, "%s-edited%s", base, ext);
+        if (dot && !strpbrk(dot, "/\\")) *dot = 0;
+        snprintf(out, sizeof out, "%s-edited.img", base);
+        snprintf(tmp, sizeof tmp, "%s", out);
+        FILE *have = fopen(out, "rb");
+        if (have) { /* it holds earlier edits: never restore over them */
+            fclose(have);
+            snprintf(err, el, "%s already exists: open it to keep editing, or move it away to start over", out);
+            return -1;
+        }
     }
-    snprintf(tmp, sizeof tmp, "%s.editing.img", out);
     tt_copy_opts o;
     memset(&o, 0, sizeof o);
     o.fmt = TT_OUT_RAW;
@@ -1305,7 +1312,7 @@ static int edit_impl(const char *image, const char *mfs_path, const void *data, 
     o.level = 6;
     int rc = tt_restore(image, tmp, &o, err, el);
     if (!rc) rc = edit_in_disk(tmp, mfs_path, data, len, create, err, el);
-    if (!rc) {
+    if (!rc && out_backup) {
         memset(&o, 0, sizeof o);
         o.swab_out = -1;
         o.level = 6;
@@ -1313,7 +1320,7 @@ static int edit_impl(const char *image, const char *mfs_path, const void *data, 
         o.fmt = live ? TT_OUT_LIVE : (oe && !strcasecmp(oe, ".bak") ? TT_OUT_BAK : TT_OUT_TBK);
         rc = tt_backup(tmp, out, &o, err, el);
     }
-    remove(tmp);
+    if (out_backup) remove(tmp);
     if (rc)
         remove(out);
     else if (done_path)

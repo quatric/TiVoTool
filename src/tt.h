@@ -250,9 +250,10 @@ int tt_vhd_footer(uint64_t size, uint8_t out[512]);
 /* Editing. The warning every front end shows before an edit, word for word. */
 #define TT_EDIT_WARNING                                                                                                \
     "Later Series 2 and up need a modification to the PROM chip in order to load some of the modified assets. Are you sure you want to do this?"
-/* Replace the contents of an MFS file inside an image. .img and fixed .vhd are edited in place; .tbk/.bak backups are
- * restored to a temporary image next to them, edited, and written as a NEW backup (out_backup, or "<name>-edited.<ext>"
- * when NULL) so the original is never overwritten. The edited file's path is copied to done_path. */
+/* Replace the contents of a file inside an image or drive (MFS, or a Linux partition). Images and drives are edited
+ * in place. A .tbk/.bak backup is restored once to "<name>-edited.img", which is edited and can then be edited again
+ * in place; with out_backup a new backup is written there instead. The original is never overwritten. The edited
+ * file's path is copied to done_path. */
 int tt_edit_file(const char *image, const char *mfs_path, const void *data, size_t len, const char *out_backup,
                  char *done_path, size_t dn, char *err, size_t el);
 /* Same, but creates a NEW small file (up to 452 bytes) at mfs_path instead of replacing one. Experimental. */

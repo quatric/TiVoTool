@@ -53,7 +53,7 @@ static void usage(void)
         "usage: tivotool <command> [options]\n\n"
         "  info <image>                      partitions, MFS and ext summary\n"
         "  ls <image> [path]                 list files (paths start with /MFS or /<n>-<partition>)\n"
-        "  put <image> <mfs path> <file> [--new]   replace an MFS file's contents (--new: create a small file, up to 452 bytes, experimental) (img, fixed vhd in place; tbk/bak to a new -edited backup); --yes skips the warning\n"
+        "  put <image> <mfs path> <file> [--new]   replace an MFS file's contents (--new: create a small file, up to 452 bytes, experimental) (img, fixed vhd in place; tbk/bak are restored once to <name>-edited.img, edit that from then on; --out writes a backup); --yes skips the warning\n"
         "  cat <image> <path>                write a file to stdout\n"
         "  drives                            list plugged-in drives (ls, get and put work on them; needs root/admin)\n"
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
@@ -426,7 +426,7 @@ static int cmd_put(int argc, char **argv)
     if (np < 3) {
         fprintf(
             stderr,
-            "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--new] [--out edited-backup]\n");
+            "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--new] [--out new-backup]\n");
         return 2;
     }
     char pref[16] = "";

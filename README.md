@@ -75,7 +75,7 @@ Linux partitions (the folders such as `2-Linux root`) take replacements of any s
 
 ## Editing
 
-`tivotool put <image|vhd|tbk|bak> <mfs path> <file>` replaces the contents of an existing MFS file (plain files and database objects such as `/MFS/ApgBoot`). The new data must fit the space the file already has; growing a file is not supported, and the transaction log is not touched. Raw images and fixed VHDs are edited in place. `.tbk`/`.bak` backups are restored to a temporary image, edited, and written as a new `<name>-edited` backup; the original is never changed. Dynamic VHDs and TBK3 backups are refused.
+`tivotool put <image|vhd|tbk|bak> <mfs path> <file>` replaces the contents of an existing MFS file (plain files and database objects such as `/MFS/ApgBoot`). The new data must fit the space the file already has; growing a file is not supported, and the transaction log is not touched. Raw images and fixed VHDs are edited in place. A `.tbk`/`.bak` backup is restored once to `<name>-edited.img`, which is edited; open that file for further writes (they are immediate) and use Back Up to pack it again, or give `--out new.tbk` to write a backup in one go. The original backup is never changed. Dynamic VHDs and TBK3 backups are refused.
 
 Before any edit you are asked: "Later Series 2 and up need a modification to the PROM chip in order to load some of the modified assets. Are you sure you want to do this?" The GUIs (right-click, Write...) have a "Don't tell me this again" box, remembered in `~/.tivotool/settings`; the CLI takes `--yes`, or `edit_warning=off` in that file.
 
