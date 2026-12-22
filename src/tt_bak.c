@@ -252,7 +252,8 @@ static int open_v1(tt_bak *b, const uint8_t *h, char *err, size_t el)
     for (uint32_t i = 0; i < nparts; i++, pos += W) {
         if (tt_read(b->L, pos, tmp, W)) {
             free(parts);
-            snprintf(err, el, "truncated backup header");
+            snprintf(err, el,
+                     "this backup is incomplete (writing it was interrupted); make it again (truncated backup header)");
             return -1;
         }
         parts[i].sectors = W == 16 ? R64(tmp, le) : R32(tmp, le);
@@ -265,7 +266,9 @@ static int open_v1(tt_bak *b, const uint8_t *h, char *err, size_t el)
             free(parts);
             free(bfirst);
             free(bcount);
-            snprintf(err, el, "truncated backup block list");
+            snprintf(
+                err, el,
+                "this backup is incomplete (writing it was interrupted); make it again (truncated backup block list)");
             return -1;
         }
         bfirst[i] = W == 16 ? R64(tmp, le) : R32(tmp, le);
@@ -277,7 +280,9 @@ static int open_v1(tt_bak *b, const uint8_t *h, char *err, size_t el)
             free(parts);
             free(bfirst);
             free(bcount);
-            snprintf(err, el, "truncated backup MFS list");
+            snprintf(
+                err, el,
+                "this backup is incomplete (writing it was interrupted); make it again (truncated backup MFS list)");
             return -1;
         }
         mfs[i].sectors = W == 16 ? R64(tmp, le) : R32(tmp, le);

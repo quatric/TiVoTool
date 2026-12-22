@@ -86,6 +86,10 @@ $TT put $T/out-edited.img /MFS/hello.txt $T/again.txt --yes >/dev/null 2>&1 || f
 $TT put $T/out.tbk /MFS/hello.txt $T/new.txt --yes --out $T/packed.tbk >/dev/null 2>&1 || fail "edit into a new backup"
 [ "$($TT cat $T/packed.tbk /MFS/hello.txt)" = "changed by tivotool" ] || fail "new backup content"
 [ ! -e $T/packed.tbk.editing.img ] || fail "temporary image left behind"
+head -c 600 $T/packed.tbk > $T/cut.tbk
+$TT restore $T/cut.tbk $T/cut.img 2>&1 | grep -q "backup is incomplete" || fail "cut-off backup not explained"
+[ ! -e $T/cut.img ] && [ ! -e $T/cut.img.partial ] || fail "a failed restore left a file behind"
+[ ! -e $T/packed.tbk.partial ] || fail "partial backup left behind"
 cp $T/out.tbk $T/keep.tbk
 $TT put $T/out.tbk /MFS/hello.txt $T/new.txt --yes --out $T/out.tbk >/dev/null 2>&1 && fail "--out over the original accepted"
 $TT put $T/out.tbk /MFS/nope.txt $T/new.txt --yes --out $T/out.tbk >/dev/null 2>&1 && fail "failed --out over the original accepted"

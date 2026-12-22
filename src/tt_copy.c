@@ -1018,6 +1018,28 @@ static int unmount_dev(const char *dst)
     return 0;
 #endif
 }
+/* UTF-8 names, like the files are created with */
+static void remove_file(const char *path)
+{
+#ifdef _WIN32
+    wchar_t w[1200];
+    tt_u8to16(path, w, 1200);
+    DeleteFileW(w);
+#else
+    remove(path);
+#endif
+}
+static int move_over(const char *from, const char *to)
+{
+#ifdef _WIN32
+    wchar_t a[1200], b[1200];
+    tt_u8to16(from, a, 1200);
+    tt_u8to16(to, b, 1200);
+    return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+#else
+    return rename(from, to);
+#endif
+}
 static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_copy_opts *o, char *err, size_t el)
 {
     tt_outfmt fmt = o->fmt;
@@ -1060,7 +1082,7 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
     tt_src *probe = tt_src_file(dst, 0);
     int is_dev = 0;
     if (probe) {
-        is_dev = probe->size >= 0 && strncmp(dst, "/dev/", 5) == 0;
+        is_dev = probe->size >= 0 && tt_is_drive_path(dst); /* a drive is never written sparsely */
         tt_close(probe);
     }
     if (is_dev && !o->force) {
@@ -1109,11 +1131,35 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
     return rc;
 }
 
+/* A file is written under another name and moved into place when it is whole, so an interrupted run never leaves
+ * half a backup under the name asked for. Drives are written directly. */
+static int write_out(tt_disk *d, int src_swabbed, const char *dst, const tt_copy_opts *o, char *err, size_t el)
+{
+    if (tt_is_drive_path(dst)) return write_disk(d, src_swabbed, dst, o, err, el);
+    tt_copy_opts named = *o; /* the format goes by the final name */
+    if (ends_with(dst, ".vhd"))
+        named.fmt = TT_OUT_VHD;
+    else if (o->fmt != TT_OUT_LIVE && o->fmt != TT_OUT_TBK3 && (ends_with(dst, ".tbk") || ends_with(dst, ".bak")))
+        named.fmt = TT_OUT_TBK;
+    char part[1200];
+    if (snprintf(part, sizeof part, "%s.partial", dst) >= (int)sizeof part) {
+        err_(err, el, "the file name is too long", NULL);
+        return -1;
+    }
+    int rc = write_disk(d, src_swabbed, part, &named, err, el);
+    if (!rc && move_over(part, dst)) {
+        err_(err, el, "cannot replace %s", dst);
+        rc = -1;
+    }
+    if (rc) remove_file(part);
+    return rc;
+}
+
 int tt_backup(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el)
 {
     tt_disk *d = tt_disk_open(src, 0, NULL, err, el);
     if (!d) return -1;
-    int rc = write_disk(d, d->swab, dst, o, err, el);
+    int rc = write_out(d, d->swab, dst, o, err, el);
     tt_disk_close(d);
     return rc;
 }
@@ -1140,7 +1186,7 @@ int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *er
             tt_bak_close(b);
             return -1;
         }
-        int rc = write_disk(bd, tt_bak_swapped(b), dst, o, err, el);
+        int rc = write_out(bd, tt_bak_swapped(b), dst, o, err, el);
         tt_bak_close(b);
         return rc;
     }
