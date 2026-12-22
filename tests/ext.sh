@@ -88,6 +88,32 @@ $TT put "$T/disk.img" /2-Root/etc/rc "$T/big" --yes >/dev/null
 same etc/big "$T/big"; same etc/rc "$T/big"
 echo "ok   stale bitmap does not cross-link"
 
+# a refused new file leaves the disk as it was: no room for the folder to grow, or an extent-mapped folder
+mkdir -p "$T/small-root/d"; : > "$T/nil"
+refuses() { # <disk fs options> <size> <what>
+    rm -f "$T/fs.img"; mke2fs -q -F $1 -b 1024 -d "$T/small-root" "$T/fs.img" "$2"
+    mkdisk "$T/disk.img" "$T/fs.img"
+    if [ "$3" = full ]; then
+        i=0
+        for size in 65536 1024; do
+            head -c $size /dev/urandom > "$T/fill"
+            while $TT put "$T/disk.img" "/2-Root/fill-$i" "$T/fill" --new --yes >/dev/null 2>&1; do i=$((i + 1)); done
+        done
+    fi
+    i=0
+    while cp "$T/disk.img" "$T/before.img" &&
+        $TT put "$T/disk.img" "/2-Root/d/a-fairly-long-file-name-number-$i" "$T/nil" --new --yes >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ $i -lt 100 ] || fail "$3 folder never refused"
+    done
+    [ $i -gt 0 ] || [ "$3" = full ] || fail "$3 folder: nothing could be added"
+    cmp -s "$T/disk.img" "$T/before.img" || fail "$3 folder: refusal changed the disk"
+    check "$3 folder"
+    echo "ok   $3 folder refusal"
+}
+refuses "-t ext2 -m 0" 2M full
+refuses "-t ext2 -O extent" 8M extent
+
 # too big for the partition: refused, and nothing changed
 rnd toobig 20000000
 cp "$T/disk.img" "$T/before.img"

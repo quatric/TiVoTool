@@ -1202,6 +1202,19 @@ static int edit_drive(const char *path, const char *mfs_path, const void *data, 
                       size_t el)
 {
     size_t n = 0;
+    char parent[1100];
+    snprintf(parent, sizeof parent, "%s", mfs_path);
+    char *slash = strrchr(parent, '/');
+    if (slash) slash[slash == parent] = 0;
+    tt_image *im = tt_image_open(path, NULL, err, el);
+    if (!im) return -1;
+    tt_dirent st;
+    int missing = im->root->stat(im->root, create ? parent : mfs_path, &st);
+    tt_image_close(im);
+    if (missing) {
+        snprintf(err, el, "%s is not on %s, so nothing was changed", create ? parent : mfs_path, path);
+        return -1;
+    }
     if (unmount_dev(path)) {
         snprintf(err, el, "cannot unmount %s; unmount it first", path);
         return -1;

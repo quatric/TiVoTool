@@ -122,8 +122,10 @@ int tt_elevated_fd(const char *path)
     for (i = 0; i < n; i++)
         if (!strcmp(kept[i].path, path)) {
             char probe[4096];
-            if (pread(kept[i].fd, probe, sizeof probe, 0) == (ssize_t)sizeof probe) return dup(kept[i].fd);
-            close(kept[i].fd); /* unplugged since */
+            if (kept[i].fd >= 0 && pread(kept[i].fd, probe, sizeof probe, 0) == (ssize_t)sizeof probe)
+                return dup(kept[i].fd);
+            if (kept[i].fd >= 0) close(kept[i].fd); /* unplugged since */
+            kept[i].fd = -1;                        /* the number will be reused */
             break;
         }
 #ifdef __APPLE__

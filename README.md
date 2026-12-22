@@ -71,7 +71,7 @@ See [CREDITS.md](CREDITS.md). TiVoTool is licensed GPL-3.0-or-later (see LICENSE
 
 A drive edit unmounts the drive, saves the file's old contents in `~/.tivotool/undo/`, writes, flushes, and reads the file back. The limits of image editing still apply: a replacement must fit the space the file already has, a new file holds at most 452 bytes and cannot be removed, and the transaction log is not touched. Those size limits are for MFS.
 
-Linux partitions (the folders such as `2-Linux root`) take replacements of any size and new files (mode 0755), as far as there is room. ext2 and cleanly closed ext3 only; a journal waiting to be replayed, checksummed or 64-bit filesystems and extent-mapped files are refused. Big-endian filesystems are handled but have not been tested. **Back the whole drive up first.** Tested on virtual disks (512-byte and 4K sectors), not on a physical TiVo drive, and no edited drive has been booted.
+Linux partitions (the folders such as `2-Linux root`) take replacements of any size and new files (mode 0755), as far as there is room. ext2 and cleanly closed ext3 only; a journal waiting to be replayed, checksummed or 64-bit filesystems and extent-mapped files are refused. Big-endian partitions can be read and extracted but not yet written. **Back the whole drive up first.** Tested on virtual disks (512-byte and 4K sectors), not on a physical TiVo drive, and no edited drive has been booted.
 
 ## Editing
 

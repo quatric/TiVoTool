@@ -169,6 +169,11 @@ static int64_t read_inode(ext *e, const einode *in, uint64_t off, void *buf, siz
     return (int64_t)done;
 }
 
+static unsigned name_len(ext *e, const uint8_t *d)
+{
+    return (e->incompat & 2) ? d[6] : e16(e, d + 6);
+}
+
 static int lookup(ext *e, uint32_t dir, const char *name, uint32_t *ino)
 {
     einode di;
@@ -182,7 +187,7 @@ static int lookup(ext *e, uint32_t dir, const char *name, uint32_t *ino)
     size_t nl = strlen(name);
     for (size_t p = 0; p + 8 <= di.size;) {
         uint32_t i = e32(e, buf + p);
-        unsigned rl = e16(e, buf + p + 4), len = buf[p + 6];
+        unsigned rl = e16(e, buf + p + 4), len = name_len(e, buf + p);
         if (rl < 8) break;
         if (i && len == nl && !memcmp(buf + p + 8, name, nl)) {
             *ino = i;
@@ -225,7 +230,7 @@ static int x_readdir(tt_fs *f, const char *path, tt_dirent **out, int *n)
     tt_dirent *o = tt_xrealloc(NULL, cap * sizeof *o);
     for (size_t p = 0; p + 8 <= di.size;) {
         uint32_t i = e32(e, buf + p);
-        unsigned rl = e16(e, buf + p + 4), len = buf[p + 6];
+        unsigned rl = e16(e, buf + p + 4), len = name_len(e, buf + p);
         if (rl < 8) break;
         if (i && len && !(len == 1 && buf[p + 8] == '.') && !(len == 2 && buf[p + 8] == '.' && buf[p + 9] == '.')) {
             if (k == cap) {
@@ -343,9 +348,12 @@ typedef struct {
     uint8_t **bbm, **ibm;
     uint8_t *dirty;  /* per group: 1 block bitmap, 2 inode bitmap */
     uint8_t *used;   /* one bit per block that some inode points at, whatever the bitmap says */
-    int be_bits;     /* bitmaps in big-endian 32-bit words */
     uint32_t cursor; /* where the last free block was found */
     int filetype;
+    int marked; /* the superblock says "not cleanly closed" while we work */
+    uint16_t state;
+    uint32_t *freed;
+    size_t nfreed, capfreed;
     char *err;
     size_t el;
 } exw;
@@ -383,14 +391,14 @@ static int wrblock(ext *e, uint64_t blk, const void *buf)
 {
     return wrbytes(e, blk * e->bsize, buf, e->bsize);
 }
-static int bit_get(const exw *w, const uint8_t *m, uint32_t i)
+static int bit_get(const uint8_t *m, uint32_t i)
 {
-    return m[(i / 8) ^ (w->be_bits ? 3 : 0)] >> (i % 8) & 1;
+    return m[i / 8] >> (i % 8) & 1;
 }
-static void bit_put(const exw *w, uint8_t *m, uint32_t i, int v)
+static void bit_put(uint8_t *m, uint32_t i, int v)
 {
-    uint8_t *b = &m[(i / 8) ^ (w->be_bits ? 3 : 0)], x = (uint8_t)(1u << (i % 8));
-    *b = v ? *b | x : *b & (uint8_t)~x;
+    uint8_t x = (uint8_t)(1u << (i % 8));
+    m[i / 8] = v ? m[i / 8] | x : m[i / 8] & (uint8_t)~x;
 }
 static uint8_t *gdesc(exw *w, uint32_t g)
 {
@@ -439,12 +447,14 @@ static void exw_close(exw *w)
     free(w->gd);
     free(w->dirty);
     free(w->used);
+    free(w->freed);
 }
 
 /* Load the descriptors and bitmaps and note every block any inode points at */
 static int exw_open(exw *w)
 {
     ext *e = w->e;
+    if (!e->le) return fail_(w, "big-endian Linux partitions cannot be written yet; nothing was changed");
     if (rdbytes(e, 1024, w->sb, sizeof w->sb)) return fail_(w, "cannot read the superblock");
     uint32_t rev = e32(e, w->sb + 76);
     uint32_t incompat = rev ? e32(e, w->sb + 96) : 0, ro = rev ? e32(e, w->sb + 100) : 0;
@@ -474,14 +484,10 @@ static int exw_open(exw *w)
             rdblock(e, e32(e, gdesc(w, g) + 4), w->ibm[g]))
             return fail_(w, "cannot read the bitmaps");
     }
-    /* the reserved inodes are always in use: that tells which way round the bitmaps are */
-    for (w->be_bits = 0; w->be_bits < 2; w->be_bits++) {
-        uint32_t i = 0;
-        while (i < 10 && bit_get(w, w->ibm[0], i))
-            i++;
-        if (i == 10) break;
-    }
-    if (w->be_bits == 2) return fail_(w, "cannot make sense of the inode bitmap; nothing was changed");
+    uint32_t r = 0;
+    while (r < 10 && bit_get(w->ibm[0], r))
+        r++; /* the reserved inodes are always in use */
+    if (r != 10) return fail_(w, "cannot make sense of the inode bitmap; nothing was changed");
 
     uint8_t raw[128];
     for (uint32_t ino = 1; ino <= w->inodes; ino++) {
@@ -509,8 +515,8 @@ static uint32_t alloc_block(exw *w)
     uint32_t total = (uint32_t)(e->blocks - e->first_data);
     for (uint32_t k = 0; k < total; k++) {
         uint32_t rel = (w->cursor + k) % total, g = rel / e->bpg, i = rel % e->bpg, b = e->first_data + rel;
-        if (bit_get(w, w->bbm[g], i) || (w->used[b / 8] >> (b % 8) & 1)) continue;
-        bit_put(w, w->bbm[g], i, 1);
+        if (bit_get(w->bbm[g], i) || (w->used[b / 8] >> (b % 8) & 1)) continue;
+        bit_put(w->bbm[g], i, 1);
         w->dirty[g] |= 1;
         mark_used(w, b);
         w16(e, gdesc(w, g) + 12, e16(e, gdesc(w, g) + 12) - 1);
@@ -525,8 +531,8 @@ static void free_block(exw *w, uint32_t b)
     ext *e = w->e;
     if (!blk_ok(e, b)) return;
     uint32_t rel = b - e->first_data, g = rel / e->bpg, i = rel % e->bpg;
-    if (i >= group_blocks(e, g) || !bit_get(w, w->bbm[g], i)) return;
-    bit_put(w, w->bbm[g], i, 0);
+    if (i >= group_blocks(e, g) || !bit_get(w->bbm[g], i)) return;
+    bit_put(w->bbm[g], i, 0);
     w->dirty[g] |= 1;
     w16(e, gdesc(w, g) + 12, e16(e, gdesc(w, g) + 12) + 1);
     w32(e, w->sb + 12, e32(e, w->sb + 12) + 1);
@@ -540,6 +546,33 @@ static int flush_meta(exw *w)
     }
     if (wrbytes(e, ((uint64_t)e->first_data + 1) * e->bsize, w->gd, (size_t)e->ngroups * 32)) return -1;
     return wrbytes(e, 1024, w->sb, sizeof w->sb);
+}
+
+/* Until the last write the filesystem says it needs checking, so an interrupted edit is not trusted */
+static int mark_open(exw *w)
+{
+    if (w->marked) return 0;
+    w->state = e16(w->e, w->sb + 58);
+    w16(w->e, w->sb + 58, w->state & ~1u);
+    w->marked = 1;
+    return wrbytes(w->e, 1024, w->sb, sizeof w->sb);
+}
+static void free_later(exw *w, uint32_t b)
+{
+    if (w->nfreed == w->capfreed) {
+        w->capfreed = w->capfreed ? w->capfreed * 2 : 64;
+        w->freed = tt_xrealloc(w->freed, w->capfreed * sizeof *w->freed);
+    }
+    w->freed[w->nfreed++] = b;
+}
+/* after the inodes are written: give back the old blocks and say the filesystem is as clean as it was */
+static int finish(exw *w)
+{
+    for (size_t i = 0; i < w->nfreed; i++)
+        free_block(w, w->freed[i]);
+    if (flush_meta(w)) return -1;
+    w16(w->e, w->sb + 58, w->state);
+    return wrbytes(w->e, 1024, w->sb, sizeof w->sb);
 }
 
 /* A file's blocks as a list of data blocks, and the indirect blocks that hold the list */
@@ -603,6 +636,14 @@ static uint32_t new_tree(exw *w, blist *nw, int lvl, uint32_t *at)
     return me;
 }
 
+/* indirect blocks needed to list n data blocks */
+static uint32_t meta_blocks(const ext *e, uint32_t n)
+{
+    uint32_t per = e->bsize / 4;
+    if (n <= 12) return 0;
+    return n <= 12 + per ? 1 : 2 + (n - 12 - per + per - 1) / per;
+}
+
 /* Give the inode in raw the new contents: its old blocks are reused, more are taken or the rest given back */
 static int set_contents(exw *w, uint8_t *raw, const uint8_t *data, size_t len)
 {
@@ -611,6 +652,8 @@ static int set_contents(exw *w, uint8_t *raw, const uint8_t *data, size_t len)
     uint64_t old_size = e32(e, raw + 4);
     uint32_t on = (uint32_t)((old_size + e->bsize - 1) / e->bsize);
     uint32_t nn = (uint32_t)(((uint64_t)len + e->bsize - 1) / e->bsize);
+    if ((e16(e, raw) & 0xF000) == 0x8000 && e32(e, raw + 108))
+        return fail_(w, "files of 4 GB or more cannot be replaced; nothing was changed");
     if (nn >= 12 + per + (uint64_t)per * per || len > 0x7fffffffu) return fail_(w, "the file is too large");
     blist old = {0}, nw = {0};
     old.data = calloc(on ? on : 1, 4);
@@ -638,9 +681,7 @@ static int set_contents(exw *w, uint8_t *raw, const uint8_t *data, size_t len)
     nw.meta = old.meta;
     nw.nmeta = old.nmeta;
 
-    uint32_t metas = 0;
-    if (nn > 12) metas = 1;
-    if (nn > 12 + per) metas += 1 + (nn - 12 - per + per - 1) / per;
+    uint32_t metas = meta_blocks(e, nn);
     while (nw.nmeta < metas) {
         uint32_t m = alloc_block(w);
         if (!m) {
@@ -653,6 +694,10 @@ static int set_contents(exw *w, uint8_t *raw, const uint8_t *data, size_t len)
             nw.meta = old.meta;
         }
         nw.meta[nw.nmeta++] = m;
+    }
+    if (mark_open(w)) {
+        fail_(w, "write failed");
+        goto done;
     }
     for (uint32_t i = 0; i < nn; i++) {
         size_t off = (size_t)i * e->bsize, take = len - off < e->bsize ? len - off : e->bsize;
@@ -676,9 +721,9 @@ static int set_contents(exw *w, uint8_t *raw, const uint8_t *data, size_t len)
         w32(e, blk + (12 + lvl) * 4, t);
     }
     for (uint32_t i = nn; i < on; i++)
-        free_block(w, old.data[i]);
+        free_later(w, old.data[i]);
     for (uint32_t i = nw.next_meta; i < nw.nmeta; i++)
-        free_block(w, nw.meta[i]);
+        free_later(w, nw.meta[i]);
 
     memcpy(raw + 40, blk, 60);
     w32(e, raw + 4, (uint32_t)len);
@@ -703,9 +748,9 @@ static uint32_t alloc_inode(exw *w, uint32_t near)
         for (uint32_t i = 0; i < e->ipg; i++) {
             uint32_t ino = g * e->ipg + i + 1;
             uint8_t raw[32];
-            if (ino < w->first_ino || ino > w->inodes || bit_get(w, w->ibm[g], i)) continue;
+            if (ino < w->first_ino || ino > w->inodes || bit_get(w->ibm[g], i)) continue;
             if (rdbytes(e, ino_off(w, ino), raw, sizeof raw) || e16(e, raw + 26)) continue; /* linked after all */
-            bit_put(w, w->ibm[g], i, 1);
+            bit_put(w->ibm[g], i, 1);
             w->dirty[g] |= 2;
             w16(e, gdesc(w, g) + 14, e16(e, gdesc(w, g) + 14) - 1);
             w32(e, w->sb + 16, e32(e, w->sb + 16) - 1);
@@ -729,15 +774,71 @@ static void put_dirent(exw *w, uint8_t *p, uint32_t ino, unsigned rec, const cha
     memcpy(p + 8, name, nl);
 }
 
-/* Add name to the folder: in the slack of an existing entry, else in a new block at the folder's end */
-static int link_name(exw *w, uint32_t dino, uint32_t ino, const char *name)
+/* the first folder entry with room for need more bytes: where it starts and how much of it is taken */
+static int find_slot(exw *w, const uint8_t *buf, size_t size, unsigned need, size_t *at, unsigned *taken)
+{
+    ext *e = w->e;
+    for (size_t p = 0; p + 8 <= size;) {
+        unsigned rl = e16(e, buf + p + 4), nl = w->filetype ? buf[p + 6] : e16(e, buf + p + 6);
+        if (rl < 8 || p + rl > size) break;
+        unsigned have = e32(e, buf + p) ? (8 + nl + 3) & ~3u : 0;
+        if (rl >= have + need) {
+            *at = p;
+            *taken = have;
+            return 1;
+        }
+        p += rl;
+    }
+    return 0;
+}
+
+static unsigned entry_size(const char *name)
+{
+    return (unsigned)(8 + strlen(name) + 3) & ~3u;
+}
+
+/* Everything that can refuse a new file, asked before the first write */
+static int can_add(exw *w, uint32_t dino, const char *name, size_t len)
 {
     ext *e = w->e;
     uint8_t raw[128];
     einode di;
     if (get_inode(e, dino, &di) || rdbytes(e, ino_off(w, dino), raw, sizeof raw))
         return fail_(w, "cannot read the folder");
-    unsigned need = (unsigned)(8 + strlen(name) + 3) & ~3u;
+    uint32_t flags = e32(e, raw + 32);
+    if (flags & 0x10) return fail_(w, "this folder is marked unchangeable; nothing was changed");
+    size_t size = (size_t)di.size, at;
+    uint8_t *buf = malloc(size + 8);
+    if (!buf || read_inode(e, &di, 0, buf, size) != (int64_t)size) {
+        free(buf);
+        return fail_(w, "cannot read the folder");
+    }
+    unsigned taken;
+    int room = find_slot(w, buf, size, entry_size(name), &at, &taken);
+    free(buf);
+
+    uint32_t nn = (uint32_t)(((uint64_t)len + e->bsize - 1) / e->bsize);
+    uint64_t need = (uint64_t)nn + meta_blocks(e, nn), avail = 0;
+    if (!room) {
+        if (flags & 0x80000) return fail_(w, "this folder is full and uses extents; nothing was changed");
+        uint32_t dn = (uint32_t)(size / e->bsize);
+        need += 1 + meta_blocks(e, dn + 1) - meta_blocks(e, dn);
+    }
+    for (uint32_t b = e->first_data; b < e->blocks && avail < need; b++) {
+        uint32_t rel = b - e->first_data;
+        avail += !bit_get(w->bbm[rel / e->bpg], rel % e->bpg) && !(w->used[b / 8] >> (b % 8) & 1);
+    }
+    return avail < need ? fail_(w, "not enough room on this partition; nothing was changed") : 0;
+}
+
+/* Add name to the folder: in the slack of an existing entry, else in a new block at the folder's end */
+static int link_name(exw *w, uint32_t dino, uint32_t ino, const char *name, const uint8_t *file)
+{
+    ext *e = w->e;
+    uint8_t raw[128];
+    einode di;
+    if (get_inode(e, dino, &di) || rdbytes(e, ino_off(w, dino), raw, sizeof raw))
+        return fail_(w, "cannot read the folder");
     size_t size = (size_t)di.size;
     uint8_t *buf = calloc(1, size + e->bsize);
     if (!buf || read_inode(e, &di, 0, buf, size) != (int64_t)size) {
@@ -747,29 +848,28 @@ static int link_name(exw *w, uint32_t dino, uint32_t ino, const char *name)
     int rc = -1;
     /* a hashed index would not know the new name: the folder becomes a plain list, which every kernel reads */
     w32(e, raw + 32, e32(e, raw + 32) & ~0x1000u);
-    for (size_t p = 0; p + 8 <= size;) {
-        unsigned rl = e16(e, buf + p + 4), nl = w->filetype ? buf[p + 6] : e16(e, buf + p + 6);
-        if (rl < 8 || p + rl > size) break;
-        unsigned have = e32(e, buf + p) ? (8 + nl + 3) & ~3u : 0;
-        if (rl >= have + need) {
-            if (have) w16(e, buf + p + 4, have);
-            put_dirent(w, buf + p + have, ino, rl - have, name);
-            size_t b0 = p / e->bsize * e->bsize;
-            uint64_t pb = bmap(e, &di, (uint32_t)(p / e->bsize));
-            if (!pb || wrblock(e, pb, buf + b0))
-                fail_(w, "cannot write the folder");
-            else if (wrbytes(e, ino_off(w, dino), raw, sizeof raw))
-                fail_(w, "cannot write the folder");
-            else
-                rc = 0;
-            free(buf);
-            return rc;
-        }
-        p += rl;
+    size_t p;
+    unsigned have;
+    if (find_slot(w, buf, size, entry_size(name), &p, &have)) {
+        unsigned rl = e16(e, buf + p + 4);
+        if (have) w16(e, buf + p + 4, have);
+        put_dirent(w, buf + p + have, ino, rl - have, name);
+        size_t b0 = p / e->bsize * e->bsize;
+        uint64_t pb = bmap(e, &di, (uint32_t)(p / e->bsize));
+        if (!pb || mark_open(w) || flush_meta(w) || wrbytes(e, ino_off(w, ino), file, e->isize) ||
+            wrblock(e, pb, buf + b0))
+            fail_(w, "cannot write the folder");
+        else if (wrbytes(e, ino_off(w, dino), raw, sizeof raw))
+            fail_(w, "cannot write the folder");
+        else
+            rc = 0;
+        free(buf);
+        return rc;
     }
     put_dirent(w, buf + size, ino, e->bsize, name);
     if (!set_contents(w, raw, buf, size + e->bsize)) {
-        if (wrbytes(e, ino_off(w, dino), raw, sizeof raw))
+        if (flush_meta(w) || wrbytes(e, ino_off(w, ino), file, e->isize) ||
+            wrbytes(e, ino_off(w, dino), raw, sizeof raw))
             fail_(w, "cannot write the folder");
         else
             rc = 0;
@@ -795,7 +895,7 @@ static int write_file(exw *w, const char *path, const void *data, size_t len, in
         if (e32(e, raw + 32) & (0x80000 | 0x10 | 0x20))
             return fail_(w, "this file uses extents or is marked unchangeable; nothing was changed");
         if (set_contents(w, raw, data, len)) return -1;
-        if (flush_meta(w) || wrbytes(e, ino_off(w, ino), raw, sizeof raw)) return fail_(w, "write failed");
+        if (flush_meta(w) || wrbytes(e, ino_off(w, ino), raw, sizeof raw) || finish(w)) return fail_(w, "write failed");
         return 0;
     }
     if (exists) return fail_(w, "that file already exists");
@@ -805,6 +905,7 @@ static int write_file(exw *w, const char *path, const void *data, size_t len, in
     int missing = resolve(e, parent, &dino) || get_inode(e, dino, &in) || (in.mode & 0xF000) != 0x4000;
     free(parent);
     if (missing) return fail_(w, "no such folder");
+    if (can_add(w, dino, name, len)) return -1;
     ino = alloc_inode(w, dino);
     if (!ino) return fail_(w, "no free inodes on this partition; nothing was changed");
     uint8_t *full = calloc(1, e->isize);
@@ -816,11 +917,10 @@ static int write_file(exw *w, const char *path, const void *data, size_t len, in
         free(full);
         return -1;
     }
-    int rc = link_name(w, dino, ino, name);
-    if (!rc && wrbytes(e, ino_off(w, ino), full, e->isize)) rc = fail_(w, "write failed");
+    int rc = link_name(w, dino, ino, name, full);
     free(full);
     if (rc) return -1;
-    return flush_meta(w) ? fail_(w, "write failed") : 0;
+    return finish(w) ? fail_(w, "write failed") : 0;
 }
 
 void tt_ext_mount_name(const tt_part *p, char *out, size_t n)
