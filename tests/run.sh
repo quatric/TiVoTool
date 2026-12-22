@@ -90,6 +90,9 @@ head -c 600 $T/packed.tbk > $T/cut.tbk
 $TT restore $T/cut.tbk $T/cut.img 2>&1 | grep -q "backup is incomplete" || fail "cut-off backup not explained"
 [ ! -e $T/cut.img ] && [ ! -e $T/cut.img.partial ] || fail "a failed restore left a file behind"
 [ ! -e $T/packed.tbk.partial ] || fail "partial backup left behind"
+mkdir -p $T/busy.tbk/x # stands in for a file that cannot be replaced, such as one open in another program on Windows
+$TT backup $T/plain.img $T/busy.tbk 2>&1 | grep -q "the finished one is" || fail "a failed replace is not explained"
+[ "$($TT cat $T/busy.tbk.partial /MFS/hello.txt)" = "hello from tivotool" ] || fail "a finished backup was thrown away"
 cp $T/out.tbk $T/keep.tbk
 $TT put $T/out.tbk /MFS/hello.txt $T/new.txt --yes --out $T/out.tbk >/dev/null 2>&1 && fail "--out over the original accepted"
 $TT put $T/out.tbk /MFS/nope.txt $T/new.txt --yes --out $T/out.tbk >/dev/null 2>&1 && fail "failed --out over the original accepted"

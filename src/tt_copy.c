@@ -1082,9 +1082,20 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
     tt_src *probe = tt_src_file(dst, 0);
     int is_dev = 0;
     if (probe) {
-        is_dev = probe->size >= 0 && tt_is_drive_path(dst); /* a drive is never written sparsely */
+        is_dev = tt_is_drive_path(dst); /* a drive is never written sparsely */
+        int sized = probe->size > 0;
         tt_close(probe);
+        if (is_dev && !sized) {
+            err_(err, el, "cannot tell how big %s is, so nothing was written", dst);
+            return -1;
+        }
     }
+#ifdef _WIN32
+    else if (tt_is_drive_path(dst)) { /* never fall through to creating it as a file */
+        err_(err, el, "cannot open %s", dst);
+        return -1;
+    }
+#endif
     if (is_dev && !o->force) {
         err_(err, el, "refusing to write to a raw device without --yes (%s)", dst);
         return -1;
@@ -1127,7 +1138,7 @@ static int write_disk(tt_disk *d, int src_swabbed, const char *dst, const tt_cop
         if (rc) err_(err, el, "cannot write the VHD footer", NULL);
     }
     tt_close(out);
-    if (rc && !is_dev) remove(dst); /* a cancelled or failed file is not left behind, however big it was made */
+    if (rc && !is_dev) remove_file(dst); /* a cancelled or failed file is not left behind, however big it was made */
     return rc;
 }
 
@@ -1146,13 +1157,15 @@ static int write_out(tt_disk *d, int src_swabbed, const char *dst, const tt_copy
         err_(err, el, "the file name is too long", NULL);
         return -1;
     }
-    int rc = write_disk(d, src_swabbed, part, &named, err, el);
-    if (!rc && move_over(part, dst)) {
-        err_(err, el, "cannot replace %s", dst);
-        rc = -1;
+    if (write_disk(d, src_swabbed, part, &named, err, el)) {
+        remove_file(part);
+        return -1;
     }
-    if (rc) remove_file(part);
-    return rc;
+    if (move_over(part, dst)) { /* whole, and maybe hours of work: keep it */
+        err_(err, el, "the old file could not be replaced (is it open?); the finished one is %s", part);
+        return -1;
+    }
+    return 0;
 }
 
 int tt_backup(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el)
@@ -1375,9 +1388,9 @@ static int edit_impl(const char *image, const char *mfs_path, const void *data, 
         o.fmt = live ? TT_OUT_LIVE : (oe && !strcasecmp(oe, ".bak") ? TT_OUT_BAK : TT_OUT_TBK);
         rc = tt_backup(tmp, out, &o, err, el);
     }
-    if (out_backup) remove(tmp);
+    if (out_backup) remove_file(tmp);
     if (rc)
-        remove(out);
+        remove_file(out);
     else if (done_path)
         snprintf(done_path, dn, "%s", out);
     return rc;
