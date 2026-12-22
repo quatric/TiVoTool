@@ -1253,6 +1253,13 @@ static int edit_drive(const char *path, const char *mfs_path, const void *data, 
     free(now);
     return rc;
 }
+/* whether a file is there, by the same UTF-8 path rules it would be created with */
+static int exists(const char *path)
+{
+    tt_src *f = tt_src_file(path, 0);
+    if (f) tt_close(f);
+    return f != NULL;
+}
 static int edit_impl(const char *image, const char *mfs_path, const void *data, size_t len, int create,
                      const char *out_backup, char *done_path, size_t dn, char *err, size_t el)
 {
@@ -1292,15 +1299,17 @@ static int edit_impl(const char *image, const char *mfs_path, const void *data, 
     if (out_backup) {
         snprintf(out, sizeof out, "%s", out_backup);
         snprintf(tmp, sizeof tmp, "%s.editing.img", out);
+        if (exists(out)) { /* it could be the original, and a failed edit removes its output */
+            snprintf(err, el, "%s already exists: give --out a new name", out);
+            return -1;
+        }
     } else {
         snprintf(base, sizeof base, "%s", image);
         dot = strrchr(base, '.');
         if (dot && !strpbrk(dot, "/\\")) *dot = 0;
         snprintf(out, sizeof out, "%s-edited.img", base);
         snprintf(tmp, sizeof tmp, "%s", out);
-        FILE *have = fopen(out, "rb");
-        if (have) { /* it holds earlier edits: never restore over them */
-            fclose(have);
+        if (exists(out)) { /* it holds earlier edits: never restore over them */
             snprintf(err, el, "%s already exists: open it to keep editing, or move it away to start over", out);
             return -1;
         }
