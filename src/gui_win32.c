@@ -587,8 +587,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
             AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_EXTRACT, L"Extract...");
             AppendMenuW(pm, MF_STRING | (g_img ? 0 : MF_GRAYED), ID_EXTRACTALL, L"Extract All...");
             AppendMenuW(pm, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_REPLACE,
-                        L"Write...");
+            AppendMenuW(pm, MF_STRING | (hit && g_img ? 0 : MF_GRAYED), ID_REPLACE, L"Write...");
             TrackPopupMenu(pm, TPM_RIGHTBUTTON, pt.x, pt.y, 0, w, NULL);
             DestroyMenu(pm);
             return 0;

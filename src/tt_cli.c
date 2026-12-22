@@ -424,9 +424,8 @@ static int cmd_put(int argc, char **argv)
             pos[np++] = argv[i];
     }
     if (np < 3) {
-        fprintf(
-            stderr,
-            "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--new] [--out new-backup]\n");
+        fprintf(stderr,
+                "usage: tivotool put <image|vhd|tbk|bak> <mfs path> <local file> [--yes] [--new] [--out new-backup]\n");
         return 2;
     }
     char pref[16] = "";
