@@ -80,3 +80,7 @@ Linux partitions (the folders such as `2-Linux root`) take replacements of any s
 Before any edit you are asked: "Later Series 2 and up need a modification to the PROM chip in order to load some of the modified assets. Are you sure you want to do this?" The GUIs (right-click, Write...) have a "Don't tell me this again" box, remembered in `~/.tivotool/settings`; the CLI takes `--yes`, or `edit_warning=off` in that file.
 
 Tested on a synthetic image and a real DVR image (same-content replace); the macOS/GTK/Windows menus compile but the dialogs have not been clicked through, and nothing has been booted on a TiVo.
+
+---
+
+More open-source projects from [quatric software](https://quatricsoftware.com/).
