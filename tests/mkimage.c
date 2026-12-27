@@ -242,7 +242,8 @@ int main(int argc, char **argv)
         total = TOTAL + extra + spare;
         uint8_t *g = calloc(total, 512);
         memcpy(g, disk, APP_START * 512);
-        memcpy(g + (size_t)(APP_START + extra) * 512, disk + (size_t)APP_START * 512, (size_t)(TOTAL - APP_START) * 512);
+        memcpy(g + (size_t)(APP_START + extra) * 512, disk + (size_t)APP_START * 512,
+               (size_t)(TOTAL - APP_START) * 512);
         disk = g;
         apm(0, 6, 1, APP_START - 1, "Apple", "Apple_partition_map");
         apm(1, 6, APP_START + extra, APP_SEC, "MFS application region", "MFS");
