@@ -2075,7 +2075,8 @@ int tt_mfs_divorce_header(uint8_t h[512], int is64, int le, char *msg, size_t n)
 }
 
 /* Set the volume state word (mfstools' mfsck -m). "Clean" has the TiVo remove recordings whose video is missing, as
- * mfstools does after a shrunk restore; the others are the states that start a repair pass at boot. Series 2 and later. */
+ * mfstools does after a shrunk restore; the others are the states that start a repair pass at boot. Series 2 and later.
+ */
 static int state_header(uint8_t h[512], int is64, int le, int state, char *msg, size_t n)
 {
     static const uint32_t word[] = {0x37353136u, 0xABBAFEEDu, 0x37353033u, 0x37353134u, 0x37353135u};
@@ -2093,7 +2094,8 @@ static int state_header(uint8_t h[512], int is64, int le, int state, char *msg, 
     return 0;
 }
 
-/* op 0 divorce, 1 + state otherwise (1 = clean). Writes the header and its copy; before receives the old header sector. */
+/* op 0 divorce, 1 + state otherwise (1 = clean). Writes the header and its copy; before receives the old header sector.
+ */
 int tt_mfs_header_op(tt_disk *d, int op, int apply, uint8_t before[512], char *msg, size_t n)
 {
     tt_mfs *m = tt_mfs_open(d, msg, n);
@@ -2671,12 +2673,14 @@ static void fsck_zones(fsck_ctx *c)
         uint64_t size = w ? g64(z + 56, le) : g32(z + 52, le);
         uint32_t order = g32(z + (w ? 104 : 68), le);
         if (zsec != sec) fsck_say(c, 1, "zone %d sector %llu differs from the pointer %llu", k, U64 zsec, U64 sec);
-        if (zbak != bak) fsck_say(c, 1, "zone %d backup sector %llu differs from the pointer %llu", k, U64 zbak, U64 bak);
+        if (zbak != bak)
+            fsck_say(c, 1, "zone %d backup sector %llu differs from the pointer %llu", k, U64 zbak, U64 bak);
         if (zlen != len) fsck_say(c, 1, "zone %d length %llu differs from the pointer %llu", k, U64 zlen, U64 len);
         if (k && size != nsize) fsck_say(c, 1, "zone %d size differs from the previous zone's pointer", k);
         if (k && f->min != nmin) fsck_say(c, 1, "zone %d block size differs from the previous zone's pointer", k);
         if (f->first > f->last || size != f->last - f->first + 1)
-            fsck_say(c, 1, "zone %d size %llu does not match sectors %llu-%llu", k, U64 size, U64 f->first, U64 f->last);
+            fsck_say(c, 1, "zone %d size %llu does not match sectors %llu-%llu", k, U64 size, U64 f->first,
+                     U64 f->last);
         if (f->last >= m->total && !m->partial) fsck_say(c, 1, "zone %d ends past the volume set", k);
         for (int j = 0; j < c->nz; j++)
             if (f->first <= c->z[j].last && f->last >= c->z[j].first) fsck_say(c, 1, "zones %d and %d overlap", j, k);
@@ -2786,8 +2790,7 @@ static int fsck_extent(uint64_t start, uint64_t count, void *ud)
         if (!f->used[i]) isfree = 1;
         f->owner[i] = r->fsid;
     }
-    if (overlap)
-        fsck_say(c, 1, "inode %u fsid %u: extent at %llu overlaps fsid %u", r->num, r->fsid, U64 start, other);
+    if (overlap) fsck_say(c, 1, "inode %u fsid %u: extent at %llu overlaps fsid %u", r->num, r->fsid, U64 start, other);
     if (isfree)
         fsck_say(c, 1, "inode %u fsid %u: extent at %llu is marked free in the zone map", r->num, r->fsid, U64 start);
     return 0;
@@ -2834,7 +2837,8 @@ int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud)
         uint32_t home = (uint32_t)((uint64_t)in.fsid * MFS_FSID_HASH) % m->inodes;
         for (uint32_t i = home; i != n; i = (i + 1) % m->inodes)
             chain[i] |= 1;
-        if (g32(r + 16, le) != n) fsck_say(c, 1, "inode %u fsid %u records inode number %u", n, in.fsid, g32(r + 16, le));
+        if (g32(r + 16, le) != n)
+            fsck_say(c, 1, "inode %u fsid %u records inode number %u", n, in.fsid, g32(r + 16, le));
         if (!in.refcount) fsck_say(c, 1, "inode %u fsid %u has no references", n, in.fsid);
         int stream = in.type == 2, incore = (in.flags & (INODE_DATA | INODE_DATA2)) != 0;
         uint32_t total_bs = g32(r + 20, le);
@@ -2846,8 +2850,7 @@ int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud)
                 fsck_say(c, 1, "inode %u fsid %u stream uses more blocks than it has", n, in.fsid);
         } else if (in.blocksize || in.blockused || total_bs)
             fsck_say(c, 1, "inode %u fsid %u is not a stream but has stream block sizes", n, in.fsid);
-        if (r[41] != (stream ? 1 : 2))
-            fsck_say(c, 1, "inode %u fsid %u is marked for data type %d", n, in.fsid, r[41]);
+        if (r[41] != (stream ? 1 : 2)) fsck_say(c, 1, "inode %u fsid %u is marked for data type %d", n, in.fsid, r[41]);
         /* a stream only has to cover what was written: its reserved size is often trimmed after recording */
         uint64_t bytes = stream ? (uint64_t)in.blockused * in.blocksize : in.size;
         if (incore) {

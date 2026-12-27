@@ -200,8 +200,8 @@ int main(int argc, char **argv)
             } else {
                 e[41] = e[40] == 2 ? 1 : 2;
                 if (e[40] == 2) memcpy(e + 20, e + 28, 4);
-                if (e[3] == 2) p32(e + 64, 4);              /* fsid 2: a whole allocation block */
-                if (e[3] == 4) p32(e + 60, APP_SEC + 96);   /* fsid 4: aligned to the media block size */
+                if (e[3] == 2) p32(e + 64, 4);            /* fsid 2: a whole allocation block */
+                if (e[3] == 4) p32(e + 60, APP_SEC + 96); /* fsid 4: aligned to the media block size */
             }
             p32(e + 48, icrc(e));
         }
