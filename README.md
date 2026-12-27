@@ -114,3 +114,13 @@ For a drive that MFS Tools grew and the TiVo now wants to divorce or reformat. A
 `tivotool mfsck <disk or backup>` runs the checks of MFS Tools' `mfsck`: checksums, the zone map chain and bitmaps, every inode, and which inode owns each block. It never writes, and exits 1 when it finds a problem.
 
 `tivotool mfsstate <disk> --state clean|ok|fschk|logchk|dbchk` sets the volume state the TiVo reads at boot (a dry run without `--apply`).
+
+### Export, import and purge
+
+The media tools of mfs-utils.
+
+- `tivotool export <image> <recording> <out.tmf>`: writes a TMF file (`showing.xml` and the recording's `.ty` parts). `<recording>` is a stream id from `titles`, or a recording's MFS path or id; `--xml` writes only the XML.
+- `tivotool import <disk> <stream id> <file>`: overwrites the start of an existing stream. The inode is not changed, so the file must fit what the stream already holds.
+- `tivotool mfspurge <disk>`: zeroes unused space so a full image compresses well. It runs only when `mfsck` finds no problems. Use it on a drive the TiVo shut down cleanly.
+
+Import and mfspurge are dry runs without `--apply`.

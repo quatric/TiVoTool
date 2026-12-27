@@ -344,7 +344,12 @@ void tt_sfx(int id);
 
 /* repairs: boot block, eSATA divorce, cleanup mark, SD-H400 capacity lock */
 /* lists problems through out(); returns how many, -1 when this source cannot be checked */
-int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud);
+int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud, uint64_t *purge, int apply);
+/* (purge: also count, and with apply zero, the free sectors of a volume that has no problems) */
+char *tt_mfs_recording_xml(tt_mfs *m, uint32_t fsid, uint32_t subid, uint32_t *parts, int maxp, int *nparts);
+int tt_mfs_stream_recording(tt_mfs *m, uint32_t stream_fsid, uint32_t *fsid, uint32_t *subid);
+int tt_mfs_stream_import(tt_mfs *m, uint32_t fsid, uint64_t len, int (*src)(void *, uint8_t *, size_t), void *ud,
+                         int apply, char *msg, size_t n);
 enum { TT_FIX_MFSADD, TT_FIX_APM, TT_FIX_8TB };
 /* 0 done (or possible, without apply), 1 nothing to do, -1 refused or failed */
 int tt_apm_repair(tt_disk *d, int op, int drop, int apply, const char *save, char *msg, size_t n);

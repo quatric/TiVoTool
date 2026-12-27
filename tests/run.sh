@@ -251,4 +251,22 @@ echo "$out" | grep -q "checksum mismatch" && echo "$out" | grep -q "belong to no
 "$B/tivotool" mfsstate $T/ck.orig --state bogus >/dev/null 2>&1 && fail "mfsstate accepted a bogus state"
 ok "mfsck and mfsstate"
 
+# import and mfspurge: dry runs write nothing; purge zeroes only unused space; a damaged volume is refused
+$B/mkimage $T/im.img --consistent >/dev/null && cp $T/im.img $T/im.orig
+head -c 3000 /dev/zero | tr '\0' 'Z' >$T/new.ty
+"$B/tivotool" import $T/im.img 4 $T/new.ty >/dev/null || fail "import dry run"
+cmp -s $T/im.img $T/im.orig || fail "import dry run wrote"
+"$B/tivotool" import $T/im.img 4 $T/new.ty --apply --yes >/dev/null || fail "import"
+"$B/tivotool" cat $T/im.img /MFS/Recording/stream4 2>/dev/null | head -c 3000 | cmp -s - $T/new.ty || fail "import read back"
+printf 'LEFTOVER' | dd of=$T/im.img bs=1 seek=$(((64 + 8192 + 1000) * 512)) conv=notrunc 2>/dev/null
+"$B/tivotool" mfspurge $T/im.img >/dev/null || fail "mfspurge dry run"
+grep -q LEFTOVER $T/im.img || fail "mfspurge dry run wrote"
+"$B/tivotool" mfspurge $T/im.img --apply --yes >/dev/null || fail "mfspurge"
+grep -q LEFTOVER $T/im.img && fail "mfspurge left old data"
+"$B/tivotool" mfsck $T/im.img >/dev/null || fail "mfspurge damaged the volume"
+"$B/tivotool" cat $T/im.img /MFS/Recording/stream4 2>/dev/null | head -c 3000 | cmp -s - $T/new.ty || fail "mfspurge zeroed a used block"
+printf 'XXXX' | dd of=$T/im.img bs=1 seek=$(((64 + 64 + 50 * 2) * 512 + 60)) conv=notrunc 2>/dev/null
+"$B/tivotool" mfspurge $T/im.img --apply --yes >/dev/null 2>&1 && fail "mfspurge ran on a damaged volume"
+ok "import and mfspurge"
+
 echo "all tests passed"

@@ -1003,6 +1003,8 @@ int tt_mfs_recording_title(tt_mfs *m, uint32_t stream_fsid, char *title, size_t 
         return 0;
     }
 }
+static const char *xname(unsigned type, unsigned attr);
+static const char *xtype(unsigned type);
 typedef struct {
     char *out;
     size_t n, w;
@@ -1023,14 +1025,14 @@ static void dump_put(dump_ctx *c, const char *fmt, ...)
 static int dump_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uint8_t *a, const uint8_t *end)
 {
     dump_ctx *c = ud;
-    dump_put(c, "object %u/%u type %u\n", fsid, id, type);
+    dump_put(c, "object %u/%u type %u %s\n", fsid, id, type, xtype(type) ? xtype(type) : "");
     while (a + 4 <= end) {
         unsigned l = g16(a + 2, c->le);
         if (l < 4 || a + l > end) break;
         unsigned vt = a[0] >> 6;
         const uint8_t *v = a + 4;
         size_t vl = l - 4;
-        dump_put(c, "  %u %s:", a[1], vt == 0 ? "int" : vt == 1 ? "string" : vt == 2 ? "object" : "file");
+        dump_put(c, "  %u %s %s:", a[1], xname(type, a[1]) ? xname(type, a[1]) : "", vt == 0 ? "int" : vt == 1 ? "string" : vt == 2 ? "object" : "file");
         if (vt == 1) {
             for (size_t i = 0; i < vl && v[i];) {
                 size_t k = 0;
@@ -2796,7 +2798,7 @@ static int fsck_extent(uint64_t start, uint64_t count, void *ud)
     return 0;
 }
 
-int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud)
+int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud, uint64_t *purge, int apply)
 {
     if (m->hk) return -1;
     fsck_ctx *c = calloc(1, sizeof *c);
@@ -2883,8 +2885,36 @@ int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud)
                     s = 0;
                 }
             }
-        free(f->used);
-        free(f->owner);
+    }
+    if (purge) *purge = 0;
+    if (purge && (c->bad || m->partial)) apply = 0;
+    uint8_t *zero = purge && apply ? calloc(2048, 512) : NULL;
+    if (purge && apply && !zero) fsck_say(c, 1, "out of memory");
+    for (int k = 0; purge && !c->bad && k < c->nz; k++) {
+        fz *f = &c->z[k];
+        for (uint64_t i = 0, s = 0; f->type && i <= f->blocks; i++) {
+            if (i < f->blocks && !f->used[i] && !f->owner[i]) {
+                s++;
+                continue;
+            }
+            uint64_t at = f->first + (i - s) * f->min, left = s * f->min;
+            *purge += left;
+            while (zero && left) {
+                size_t n = left < 2048 ? (size_t)left : 2048;
+                if (vol_write(m, at, zero, n)) {
+                    fsck_say(c, 1, "write failed at sector %llu", U64 at);
+                    break;
+                }
+                at += n;
+                left -= n;
+            }
+            s = 0;
+        }
+    }
+    free(zero);
+    for (int k = 0; k < c->nz; k++) {
+        free(c->z[k].used);
+        free(c->z[k].owner);
     }
     if (c->bad > 200) fsck_say(c, 0, "(%d more not shown)", c->bad - 200);
     fsck_say(c, 0, "%u of %u inodes used, %d zones, %d problems", usedinodes, m->inodes, c->nz, c->bad);
@@ -2894,3 +2924,222 @@ int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud)
     return bad;
 }
 #undef U64
+
+/* ======================================================================
+ * Recording export (the showing.xml of TiVo's TMF files, as mfs-utils' mfs_uberexport writes it) and stream import.
+ * Attribute numbers are TiVo's database schema. */
+typedef struct xdesc {
+    uint8_t type, attr;
+    const char *name;
+    uint8_t child; /* object type of a referenced object, 0 otherwise */
+} xdesc;
+
+static const xdesc xschema[] = {
+    {14, 21, "BitRate", 0}, {14, 34, "Part", 39}, {14, 40, "RecordQuality", 0}, {14, 18, "SelectionType", 0},
+    {14, 17, "Showing", 7}, {14, 24, "StartDate", 0}, {14, 25, "StartTime", 0}, {14, 26, "StopDate", 0},
+    {14, 27, "StopTime", 0}, {14, 38, "DeletionDate", 0}, {14, 19, "ExpirationDate", 0},
+    {14, 20, "ExpirationTime", 0}, {14, 54, "StreamFileSize", 0}, {14, 60, "SubPriority", 0}, {14, 58, "UsedBy", 0},
+    {39, 16, "Begin", 0}, {39, 20, "CommercialSkipOffset", 0}, {39, 17, "End", 0}, {39, 18, "File", 0},
+    {7, 25, "Bits", 0}, {7, 18, "Date", 0}, {7, 20, "Duration", 0}, {7, 16, "Program", 3}, {7, 26, "Reason", 0},
+    {7, 17, "Station", 5}, {7, 19, "Time", 0}, {7, 28, "TvRating", 0},
+    {3, 31, "Actor", 0}, {3, 30, "Advisory", 0}, {3, 40, "ColorCode", 0}, {3, 20, "DescLanguage", 0},
+    {3, 19, "Description", 0}, {3, 33, "Director", 0}, {3, 41, "EpisodeNum", 0}, {3, 29, "EpisodeTitle", 0},
+    {3, 39, "Genre", 0}, {3, 45, "IsEpisode", 0}, {3, 25, "MovieRunTime", 0}, {3, 22, "MovieYear", 0},
+    {3, 23, "MpaaRating", 0}, {3, 49, "OriginalAirDate", 0}, {3, 50, "RootServerId", 0}, {3, 18, "Series", 4},
+    {3, 8, "ServerId", 0}, {3, 9, "ServerVersion", 0}, {3, 21, "ShowType", 0}, {3, 28, "SourceType", 0},
+    {3, 17, "Title", 0}, {3, 16, "TmsId", 0}, {3, 36, "Writer", 0},
+    {4, 22, "Episodic", 0}, {4, 20, "Genre", 0}, {4, 8, "ServerId", 0}, {4, 9, "ServerVersion", 0},
+    {4, 23, "ThumbData", 0}, {4, 17, "Title", 0}, {4, 16, "TmsId", 0},
+    {5, 23, "Affiliation", 0}, {5, 28, "AffiliationIndex", 0}, {5, 18, "CallSign", 0}, {5, 19, "City", 0},
+    {5, 22, "Country", 0}, {5, 25, "DmaNum", 0}, {5, 17, "Name", 0}, {5, 8, "ServerId", 0},
+    {5, 9, "ServerVersion", 0}, {5, 16, "TmsId", 0}, {5, 21, "ZipCode", 0},
+};
+
+static const char *xname(unsigned type, unsigned attr)
+{
+    for (size_t i = 0; i < sizeof xschema / sizeof *xschema; i++)
+        if (xschema[i].type == type && xschema[i].attr == attr) return xschema[i].name;
+    return NULL;
+}
+
+static const char *xtype(unsigned type)
+{
+    return type == 14  ? "Recording"
+           : type == 39 ? "RecordingPart"
+           : type == 7  ? "Showing"
+           : type == 3  ? "Program"
+           : type == 4  ? "Series"
+           : type == 5  ? "Station"
+                        : NULL;
+}
+
+typedef struct {
+    tt_mfs *m;
+    char *s;
+    size_t len, cap;
+    uint32_t *parts;
+    int np, maxp;
+} xbuf;
+
+static void xput(xbuf *x, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (x->len + (size_t)n + 1 > x->cap) {
+        x->cap = (x->len + (size_t)n + 1) * 2;
+        x->s = tt_xrealloc(x->s, x->cap);
+    }
+    va_start(ap, fmt);
+    vsnprintf(x->s + x->len, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    x->len += (size_t)n;
+}
+
+static void xtext(xbuf *x, const uint8_t *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '&')
+            xput(x, "&amp;");
+        else if (s[i] == '<')
+            xput(x, "&lt;");
+        else if (s[i] == '>')
+            xput(x, "&gt;");
+        else if (s[i] >= 32 || s[i] == '\t' || s[i] == '\n')
+            xput(x, "%c", s[i]);
+    }
+}
+
+static void xobject(xbuf *x, uint32_t fsid, uint32_t subid, unsigned type, int depth)
+{
+    uint8_t *buf;
+    const uint8_t *a, *end;
+    int le = x->m->lsb;
+    if (depth > 4 || load_sub(x->m, fsid, subid, type, &buf, &a, &end)) return;
+    for (size_t i = 0; i < sizeof xschema / sizeof *xschema; i++) {
+        const xdesc *d = &xschema[i];
+        if (d->type != type) continue;
+        size_t l;
+        const uint8_t *v = attr_find(a, end, d->attr, le, &l);
+        if (!v) continue;
+        unsigned vt = v[-4] >> 6;
+        if (vt == 1) {
+            for (size_t o = 0; o < l && v[o];) {
+                size_t k = 0;
+                while (o + k < l && v[o + k])
+                    k++;
+                xput(x, "%*s<%s>", depth * 2, "", d->name);
+                xtext(x, v + o, k);
+                xput(x, "</%s>\n", d->name);
+                o += k + 1;
+            }
+        } else if (vt == 2 && d->child) {
+            /* parts and showings live inside the recording's object; the rest are objects of their own */
+            const char *el = d->child == 39 || d->child == 7 ? "SubObject" : "Object";
+            for (size_t o = 0; o + 8 <= l; o += 8) {
+                uint32_t cf = g32(v + o, le), cs = g32(v + o + 4, le);
+                xput(x, "%*s<%s type=\"%s\" id=\"%s\">\n", depth * 2, "", el, xtype(d->child), d->name);
+                xobject(x, cf, cs, d->child, depth + 1);
+                xput(x, "%*s</%s>\n", depth * 2, "", el);
+            }
+        } else {
+            for (size_t o = 0; o + 4 <= l; o += 4) {
+                xput(x, "%*s<%s>%d</%s>\n", depth * 2, "", d->name, (int)g32(v + o, le), d->name);
+                if (vt == 3 && type == 39 && x->np < x->maxp) x->parts[x->np++] = g32(v + o, le);
+            }
+        }
+    }
+    free(buf);
+}
+
+/* showing.xml of the recording object fsid/subid (subid 0xffffffff: its first recording). parts receives the stream
+ * fsids in order. The caller frees the result. */
+char *tt_mfs_recording_xml(tt_mfs *m, uint32_t fsid, uint32_t subid, uint32_t *parts, int maxp, int *nparts)
+{
+    uint8_t *buf;
+    const uint8_t *a, *end;
+    if (load_sub(m, fsid, subid, OT_RECORDING, &buf, &a, &end)) return NULL;
+    free(buf);
+    xbuf x = {m, NULL, 0, 0, parts, 0, maxp};
+    xput(&x, "<?xml version=\"1.1\" encoding=\"ISO-8859-1\"?>\n<Object type=\"Recording\" id=\"_top\">\n");
+    xobject(&x, fsid, subid, OT_RECORDING, 1);
+    xput(&x, "</Object>\n");
+    *nparts = x.np;
+    return x.s;
+}
+
+/* The recording object that holds a stream: 0 found, -1 not */
+int tt_mfs_stream_recording(tt_mfs *m, uint32_t stream_fsid, uint32_t *fsid, uint32_t *subid)
+{
+    char t[8];
+    tt_mfs_recording_title(m, stream_fsid, t, sizeof t); /* builds the index */
+    struct recidx *r = m->ri;
+    if (!r || !r->map) return -1;
+    rmap key = {stream_fsid, 0};
+    rmap *h = bsearch(&key, r->map, (size_t)r->nm, sizeof *r->map, rmap_cmp);
+    if (!h) return -1;
+    *fsid = r->recs[h->rec].fsid;
+    *subid = r->recs[h->rec].id;
+    return 0;
+}
+
+typedef struct {
+    tt_mfs *m;
+    int (*src)(void *, uint8_t *, size_t);
+    void *ud;
+    uint64_t left;
+    int apply, err;
+} simport;
+
+static int import_run(uint64_t start, uint64_t count, void *ud)
+{
+    simport *s = ud;
+    uint8_t buf[64 * 512];
+    while (count && s->left) {
+        size_t n = count < 64 ? (size_t)count : 64;
+        uint64_t bytes = n * 512ull;
+        if (bytes > s->left) bytes = s->left;
+        n = (size_t)((bytes + 511) / 512);
+        /* keep what lies past the end of the input in the last sector */
+        if (vol_read(s->m, start, buf, n) || s->src(s->ud, buf, (size_t)bytes) ||
+            (s->apply && vol_write(s->m, start, buf, n))) {
+            s->err = 1;
+            return 1;
+        }
+        s->left -= bytes;
+        start += n;
+        count -= n;
+    }
+    return !s->left;
+}
+
+/* Overwrite the start of an existing stream with len bytes from src, like mfs-utils' mfs_import. The inode is not
+ * changed, so the data must fit what is allocated. */
+int tt_mfs_stream_import(tt_mfs *m, uint32_t fsid, uint64_t len, int (*src)(void *, uint8_t *, size_t), void *ud,
+                         int apply, char *msg, size_t n)
+{
+    tt_inode in;
+    if (m->hk || tt_mfs_inode(m, fsid, &in) || in.type != 2) {
+        snprintf(msg, n, "%u is not a stream on a disk or raw image", fsid);
+        return -1;
+    }
+    uint64_t room = tt_inode_bytes(&in);
+    if (!len || len > room) {
+        snprintf(msg, n, "the stream holds %llu bytes; the file is %llu", (unsigned long long)room,
+                 (unsigned long long)len);
+        return -1;
+    }
+    simport s = {m, src, ud, len, apply, 0};
+    if (apply) {
+        tt_mfs_runs(m, &in, import_run, &s);
+        if (s.err || s.left) {
+            snprintf(msg, n, "writing stopped with %llu bytes left", (unsigned long long)s.left);
+            return -1;
+        }
+    }
+    snprintf(msg, n, "%llu of %llu bytes of stream %u %s", (unsigned long long)len, (unsigned long long)room, fsid,
+             apply ? "written" : "would be overwritten");
+    return 0;
+}

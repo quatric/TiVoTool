@@ -60,6 +60,9 @@ static void usage(void)
         "  divorce <disk> [--apply]          drop the eSATA expander mark from a 64-bit volume header\n"
         "  markclean <disk> [--apply]        have the TiVo clean up recordings with missing video (Series 2+)\n"
         "  capunlock <image> [--apply]       lift the Toshiba SD-H400 capacity lock\n"
+        "  export <image> <recording> <out>  save a recording as TMF (showing.xml and video), or --xml\n"
+        "  import <disk> <stream id> <file>  overwrite an existing stream's video (with --apply)\n"
+        "  mfspurge <disk>                   zero unused space so images compress well (with --apply)\n"
         "  mfsck <disk>                      check MFS zone maps, inodes and block ownership (read only)\n"
         "  mfsstate <disk> --state <name>    set the volume state the TiVo sees at boot (with --apply)\n"
         "  mfsaddfix <disk> [--apply]       fold partitions added by MFS Tools back in (Series 5+)\n"
@@ -1016,11 +1019,220 @@ static int cmd_mfsck(int argc, char **argv)
     char e[256] = "no disk layout to check";
     tt_disk *d = im->disk ? im->disk : (im->bak ? bakdisk(im->bak) : NULL);
     tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
-    int bad = m ? tt_mfs_fsck(m, fsck_line, NULL) : -1;
+    int bad = m ? tt_mfs_fsck(m, fsck_line, NULL, NULL, 0) : -1;
     if (bad < 0) fprintf(stderr, "tivotool: %s\n", m ? "this source cannot be checked" : e);
     if (m) tt_mfs_close(m);
     tt_image_close(im);
     return bad < 0 ? 2 : bad != 0;
+}
+
+/* ustar entry header; sizes past 8 GiB use GNU's base-256 */
+static void tar_header(uint8_t h[512], const char *name, uint64_t size)
+{
+    memset(h, 0, 512);
+    snprintf((char *)h, 100, "%s", name);
+    memcpy(h + 100, "0000644", 8);
+    memcpy(h + 108, "0000000", 8);
+    memcpy(h + 116, "0000000", 8);
+    if (size < (1ull << 33))
+        snprintf((char *)h + 124, 12, "%011llo", (unsigned long long)size);
+    else {
+        h[124] = 0x80;
+        for (int i = 0; i < 8; i++) h[135 - i] = (uint8_t)(size >> (8 * i));
+    }
+    memcpy(h + 136, "00000000000", 12);
+    h[156] = '0';
+    memcpy(h + 257, "ustar", 6);
+    memcpy(h + 263, "00", 2);
+    memset(h + 148, ' ', 8);
+    unsigned sum = 0;
+    for (int i = 0; i < 512; i++) sum += h[i];
+    snprintf((char *)h + 148, 8, "%06o", sum);
+}
+
+static int tar_pad(FILE *f, uint64_t size)
+{
+    static const uint8_t z[512];
+    size_t n = (size_t)((512 - size % 512) % 512);
+    return fwrite(z, 1, n, f) == n ? 0 : -1;
+}
+
+static int write_tmf(tt_mfs *m, const char *xml, const uint32_t *parts, int np, FILE *f)
+{
+    uint8_t h[512];
+    uint64_t len = strlen(xml);
+    tar_header(h, "showing.xml", len);
+    if (fwrite(h, 1, 512, f) != 512 || fwrite(xml, 1, len, f) != len || tar_pad(f, len)) return -1;
+    size_t cap = 1 << 20;
+    uint8_t *buf = malloc(cap);
+    int rc = buf ? 0 : -1;
+    for (int i = 0; !rc && i < np; i++) {
+        tt_inode in;
+        if (tt_mfs_inode(m, parts[i], &in) || in.type != 2) {
+            fprintf(stderr, "tivotool: stream %u of this recording is missing\n", parts[i]);
+            rc = -1;
+            break;
+        }
+        uint64_t size = tt_inode_bytes(&in);
+        char name[32];
+        snprintf(name, sizeof name, "part%02d.ty", i);
+        tar_header(h, name, size);
+        if (fwrite(h, 1, 512, f) != 512) rc = -1;
+        for (uint64_t off = 0; !rc && off < size;) {
+            size_t n = size - off < cap ? (size_t)(size - off) : cap;
+            if (tt_mfs_read(m, &in, off, buf, n) != (int64_t)n || fwrite(buf, 1, n, f) != n) rc = -1;
+            off += n;
+        }
+        if (!rc) rc = tar_pad(f, size);
+    }
+    free(buf);
+    memset(h, 0, 512);
+    if (!rc && (fwrite(h, 1, 512, f) != 512 || fwrite(h, 1, 512, f) != 512)) rc = -1;
+    return rc;
+}
+
+static int cmd_export(int argc, char **argv)
+{
+    /* export <image> <stream fsid|recording path or fsid> <out.tmf|out.xml> [--xml] */
+    const char *pos[3] = {0};
+    int np_ = 0, xmlonly = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--xml"))
+            xmlonly = 1;
+        else if (np_ < 3 && argv[i][0] != '-')
+            pos[np_++] = argv[i];
+        else
+            np_ = 4;
+    }
+    if (np_ != 3) {
+        fprintf(stderr, "usage: tivotool export <image> <recording> <out.tmf> [--xml]\n"
+                        "  <recording> is a stream id from 'titles', or a recording's /MFS path or id\n");
+        return 2;
+    }
+    tt_image *im = open_img(pos[0]);
+    if (!im) return 1;
+    char e[256] = "no disk layout";
+    tt_disk *d = im->disk ? im->disk : (im->bak ? bakdisk(im->bak) : NULL);
+    tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
+    int rc = 1;
+    char *xml = NULL;
+    if (!m) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        goto out;
+    }
+    const char *spec = pos[1];
+    if (!strncmp(spec, "/MFS/", 5)) spec += 4;
+    uint32_t id = spec[0] == '/' ? tt_mfs_resolve(m, spec) : (uint32_t)strtoul(spec, NULL, 10);
+    uint32_t sub = 0xffffffffu, parts[16];
+    tt_inode in;
+    if (!id || tt_mfs_inode(m, id, &in) || (in.type == 2 && tt_mfs_stream_recording(m, id, &id, &sub))) {
+        fprintf(stderr, "tivotool: no recording for %s\n", pos[1]);
+        goto out;
+    }
+    int n = 0;
+    xml = tt_mfs_recording_xml(m, id, sub, parts, 16, &n);
+    if (!xml || (!xmlonly && !n)) {
+        fprintf(stderr, "tivotool: %s is not a recording with video\n", pos[1]);
+        goto out;
+    }
+    FILE *f = fopen(pos[2], "rb");
+    if (f) {
+        fclose(f);
+        fprintf(stderr, "tivotool: %s already exists\n", pos[2]);
+        goto out;
+    }
+    f = fopen(pos[2], "wb");
+    if (!f) {
+        fprintf(stderr, "tivotool: cannot create %s\n", pos[2]);
+        goto out;
+    }
+    int bad = xmlonly ? fputs(xml, f) < 0 : write_tmf(m, xml, parts, n, f) != 0;
+    if (fclose(f) || bad) {
+        fprintf(stderr, "tivotool: export failed\n");
+        remove(pos[2]);
+        goto out;
+    }
+    printf("wrote %s (%d part%s)\n", pos[2], n, n == 1 ? "" : "s");
+    rc = 0;
+out:
+    free(xml);
+    if (m) tt_mfs_close(m);
+    tt_image_close(im);
+    return rc;
+}
+
+static int import_read(void *ud, uint8_t *buf, size_t n)
+{
+    return fread(buf, 1, n, (FILE *)ud) == n ? 0 : -1;
+}
+
+/* import <disk> <stream fsid> <file> | mfspurge <disk> */
+static int cmd_mfswrite(const char *cmd, int argc, char **argv)
+{
+    int import = !strcmp(cmd, "import"), apply = 0, yes = 0, np = 0, want = import ? 3 : 1;
+    const char *pos[3] = {0};
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--apply"))
+            apply = 1;
+        else if (!strcmp(argv[i], "--yes"))
+            yes = 1;
+        else if (np < want && argv[i][0] != '-')
+            pos[np++] = argv[i];
+        else {
+            np = -1;
+            break;
+        }
+    }
+    if (np != want) {
+        fprintf(stderr, "usage: tivotool %s <disk>%s [--apply] [--yes]\n", cmd, import ? " <stream id> <file>" : "");
+        return 2;
+    }
+    char e[256] = "";
+    FILE *f = NULL;
+    uint64_t len = 0;
+    if (import) {
+        f = fopen(pos[2], "rb");
+        if (!f || fseeko(f, 0, SEEK_END) || ftello(f) < 0) {
+            fprintf(stderr, "tivotool: cannot read %s\n", pos[2]);
+            if (f) fclose(f);
+            return 1;
+        }
+        len = (uint64_t)ftello(f);
+        rewind(f);
+    }
+    tt_disk *d = tt_disk_open(pos[0], apply, NULL, e, sizeof e);
+    tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
+    int rc = 1;
+    if (!m) {
+        fprintf(stderr, "tivotool: %s\n", e);
+    } else if (import) {
+        uint32_t id = (uint32_t)strtoul(pos[1], NULL, 10);
+        if (tt_mfs_stream_import(m, id, len, import_read, f, 0, e, sizeof e) ||
+            (apply && (!confirm_write(pos[0], yes) ||
+                       tt_mfs_stream_import(m, id, len, import_read, f, 1, e, sizeof e)))) {
+            fprintf(stderr, "tivotool: %s\n", e);
+        } else {
+            printf("%s\n", e);
+            rc = 0;
+        }
+    } else {
+        uint64_t sectors = 0;
+        int bad = tt_mfs_fsck(m, fsck_line, NULL, &sectors, 0);
+        if (bad) {
+            fprintf(stderr, "tivotool: not purging a volume with problems\n");
+        } else if (!apply) {
+            printf("%llu free sectors would be zeroed\n", (unsigned long long)sectors);
+            rc = 0;
+        } else if (confirm_write(pos[0], yes) && !tt_mfs_fsck(m, fsck_line, NULL, &sectors, 1)) {
+            printf("%llu free sectors zeroed\n", (unsigned long long)sectors);
+            rc = 0;
+        }
+    }
+    if (rc == 0 && !apply) printf("dry run only: nothing was written. Re-run with --apply to change the disk.\n");
+    if (f) fclose(f);
+    if (m) tt_mfs_close(m);
+    if (d) tt_disk_close(d);
+    return rc;
 }
 
 static int title_cb(const tt_inode *in, void *ud)
@@ -1445,6 +1657,8 @@ int main(int argc, char **argv)
     if (!strcmp(c, "osver")) return cmd_osver(argc, argv);
     if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
     if (!strcmp(c, "mfsck")) return cmd_mfsck(argc, argv);
+    if (!strcmp(c, "export")) return cmd_export(argc, argv);
+    if (!strcmp(c, "import") || !strcmp(c, "mfspurge")) return cmd_mfswrite(c, argc, argv);
     if (!strcmp(c, "verify")) return cmd_verify(argc, argv);
     if (!strcmp(c, "tivo")) return cmd_tivo(argc, argv);
     if (!strcmp(c, "titles")) return cmd_titles(argc, argv);
