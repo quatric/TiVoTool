@@ -1032,7 +1032,11 @@ static int dump_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const ui
         unsigned vt = a[0] >> 6;
         const uint8_t *v = a + 4;
         size_t vl = l - 4;
-        dump_put(c, "  %u %s %s:", a[1], xname(type, a[1]) ? xname(type, a[1]) : "", vt == 0 ? "int" : vt == 1 ? "string" : vt == 2 ? "object" : "file");
+        dump_put(c, "  %u %s %s:", a[1], xname(type, a[1]) ? xname(type, a[1]) : "",
+                 vt == 0   ? "int"
+                 : vt == 1 ? "string"
+                 : vt == 2 ? "object"
+                           : "file");
         if (vt == 1) {
             for (size_t i = 0; i < vl && v[i];) {
                 size_t k = 0;
@@ -2935,24 +2939,74 @@ typedef struct xdesc {
 } xdesc;
 
 static const xdesc xschema[] = {
-    {14, 21, "BitRate", 0}, {14, 34, "Part", 39}, {14, 40, "RecordQuality", 0}, {14, 18, "SelectionType", 0},
-    {14, 17, "Showing", 7}, {14, 24, "StartDate", 0}, {14, 25, "StartTime", 0}, {14, 26, "StopDate", 0},
-    {14, 27, "StopTime", 0}, {14, 38, "DeletionDate", 0}, {14, 19, "ExpirationDate", 0},
-    {14, 20, "ExpirationTime", 0}, {14, 54, "StreamFileSize", 0}, {14, 60, "SubPriority", 0}, {14, 58, "UsedBy", 0},
-    {39, 16, "Begin", 0}, {39, 20, "CommercialSkipOffset", 0}, {39, 17, "End", 0}, {39, 18, "File", 0},
-    {7, 25, "Bits", 0}, {7, 18, "Date", 0}, {7, 20, "Duration", 0}, {7, 16, "Program", 3}, {7, 26, "Reason", 0},
-    {7, 17, "Station", 5}, {7, 19, "Time", 0}, {7, 28, "TvRating", 0},
-    {3, 31, "Actor", 0}, {3, 30, "Advisory", 0}, {3, 40, "ColorCode", 0}, {3, 20, "DescLanguage", 0},
-    {3, 19, "Description", 0}, {3, 33, "Director", 0}, {3, 41, "EpisodeNum", 0}, {3, 29, "EpisodeTitle", 0},
-    {3, 39, "Genre", 0}, {3, 45, "IsEpisode", 0}, {3, 25, "MovieRunTime", 0}, {3, 22, "MovieYear", 0},
-    {3, 23, "MpaaRating", 0}, {3, 49, "OriginalAirDate", 0}, {3, 50, "RootServerId", 0}, {3, 18, "Series", 4},
-    {3, 8, "ServerId", 0}, {3, 9, "ServerVersion", 0}, {3, 21, "ShowType", 0}, {3, 28, "SourceType", 0},
-    {3, 17, "Title", 0}, {3, 16, "TmsId", 0}, {3, 36, "Writer", 0},
-    {4, 22, "Episodic", 0}, {4, 20, "Genre", 0}, {4, 8, "ServerId", 0}, {4, 9, "ServerVersion", 0},
-    {4, 23, "ThumbData", 0}, {4, 17, "Title", 0}, {4, 16, "TmsId", 0},
-    {5, 23, "Affiliation", 0}, {5, 28, "AffiliationIndex", 0}, {5, 18, "CallSign", 0}, {5, 19, "City", 0},
-    {5, 22, "Country", 0}, {5, 25, "DmaNum", 0}, {5, 17, "Name", 0}, {5, 8, "ServerId", 0},
-    {5, 9, "ServerVersion", 0}, {5, 16, "TmsId", 0}, {5, 21, "ZipCode", 0},
+    {14, 21, "BitRate", 0},
+    {14, 34, "Part", 39},
+    {14, 40, "RecordQuality", 0},
+    {14, 18, "SelectionType", 0},
+    {14, 17, "Showing", 7},
+    {14, 24, "StartDate", 0},
+    {14, 25, "StartTime", 0},
+    {14, 26, "StopDate", 0},
+    {14, 27, "StopTime", 0},
+    {14, 38, "DeletionDate", 0},
+    {14, 19, "ExpirationDate", 0},
+    {14, 20, "ExpirationTime", 0},
+    {14, 54, "StreamFileSize", 0},
+    {14, 60, "SubPriority", 0},
+    {14, 58, "UsedBy", 0},
+    {39, 16, "Begin", 0},
+    {39, 20, "CommercialSkipOffset", 0},
+    {39, 17, "End", 0},
+    {39, 18, "File", 0},
+    {7, 25, "Bits", 0},
+    {7, 18, "Date", 0},
+    {7, 20, "Duration", 0},
+    {7, 16, "Program", 3},
+    {7, 26, "Reason", 0},
+    {7, 17, "Station", 5},
+    {7, 19, "Time", 0},
+    {7, 28, "TvRating", 0},
+    {3, 31, "Actor", 0},
+    {3, 30, "Advisory", 0},
+    {3, 40, "ColorCode", 0},
+    {3, 20, "DescLanguage", 0},
+    {3, 19, "Description", 0},
+    {3, 33, "Director", 0},
+    {3, 41, "EpisodeNum", 0},
+    {3, 29, "EpisodeTitle", 0},
+    {3, 39, "Genre", 0},
+    {3, 45, "IsEpisode", 0},
+    {3, 25, "MovieRunTime", 0},
+    {3, 22, "MovieYear", 0},
+    {3, 23, "MpaaRating", 0},
+    {3, 49, "OriginalAirDate", 0},
+    {3, 50, "RootServerId", 0},
+    {3, 18, "Series", 4},
+    {3, 8, "ServerId", 0},
+    {3, 9, "ServerVersion", 0},
+    {3, 21, "ShowType", 0},
+    {3, 28, "SourceType", 0},
+    {3, 17, "Title", 0},
+    {3, 16, "TmsId", 0},
+    {3, 36, "Writer", 0},
+    {4, 22, "Episodic", 0},
+    {4, 20, "Genre", 0},
+    {4, 8, "ServerId", 0},
+    {4, 9, "ServerVersion", 0},
+    {4, 23, "ThumbData", 0},
+    {4, 17, "Title", 0},
+    {4, 16, "TmsId", 0},
+    {5, 23, "Affiliation", 0},
+    {5, 28, "AffiliationIndex", 0},
+    {5, 18, "CallSign", 0},
+    {5, 19, "City", 0},
+    {5, 22, "Country", 0},
+    {5, 25, "DmaNum", 0},
+    {5, 17, "Name", 0},
+    {5, 8, "ServerId", 0},
+    {5, 9, "ServerVersion", 0},
+    {5, 16, "TmsId", 0},
+    {5, 21, "ZipCode", 0},
 };
 
 static const char *xname(unsigned type, unsigned attr)
@@ -2964,7 +3018,7 @@ static const char *xname(unsigned type, unsigned attr)
 
 static const char *xtype(unsigned type)
 {
-    return type == 14  ? "Recording"
+    return type == 14   ? "Recording"
            : type == 39 ? "RecordingPart"
            : type == 7  ? "Showing"
            : type == 3  ? "Program"

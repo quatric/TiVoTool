@@ -1038,7 +1038,8 @@ static void tar_header(uint8_t h[512], const char *name, uint64_t size)
         snprintf((char *)h + 124, 12, "%011llo", (unsigned long long)size);
     else {
         h[124] = 0x80;
-        for (int i = 0; i < 8; i++) h[135 - i] = (uint8_t)(size >> (8 * i));
+        for (int i = 0; i < 8; i++)
+            h[135 - i] = (uint8_t)(size >> (8 * i));
     }
     memcpy(h + 136, "00000000000", 12);
     h[156] = '0';
@@ -1046,7 +1047,8 @@ static void tar_header(uint8_t h[512], const char *name, uint64_t size)
     memcpy(h + 263, "00", 2);
     memset(h + 148, ' ', 8);
     unsigned sum = 0;
-    for (int i = 0; i < 512; i++) sum += h[i];
+    for (int i = 0; i < 512; i++)
+        sum += h[i];
     snprintf((char *)h + 148, 8, "%06o", sum);
 }
 
@@ -1208,8 +1210,8 @@ static int cmd_mfswrite(const char *cmd, int argc, char **argv)
     } else if (import) {
         uint32_t id = (uint32_t)strtoul(pos[1], NULL, 10);
         if (tt_mfs_stream_import(m, id, len, import_read, f, 0, e, sizeof e) ||
-            (apply && (!confirm_write(pos[0], yes) ||
-                       tt_mfs_stream_import(m, id, len, import_read, f, 1, e, sizeof e)))) {
+            (apply &&
+             (!confirm_write(pos[0], yes) || tt_mfs_stream_import(m, id, len, import_read, f, 1, e, sizeof e)))) {
             fprintf(stderr, "tivotool: %s\n", e);
         } else {
             printf("%s\n", e);
