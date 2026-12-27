@@ -191,7 +191,8 @@ int main(int argc, char **argv)
     inline_dir(3, d, o, 0);
 
     /* --consistent: fill in what mfsck looks at, which the other tests do without */
-    if (argc > 2 && !strcmp(argv[2], "--consistent")) {
+    int layout = argc > 2 && !strcmp(argv[2], "--layout");
+    if (layout || (argc > 2 && (!strcmp(argv[2], "--consistent") || !strcmp(argv[2], "--bare")))) {
         for (uint32_t n = 0; n < 128; n++) {
             uint8_t *e = vol(64 + n * 2);
             if (!e[47]) { /* free slot: number and signature only */
@@ -234,6 +235,36 @@ int main(int argc, char **argv)
         }
     }
 
+    /* --layout: consistent, plus 8 MiB swap and /var partitions ahead of the MFS ones and free space at the end */
+    uint32_t total = TOTAL;
+    if (layout) {
+        uint32_t extra = 2 * 16384, spare = 40960;
+        total = TOTAL + extra + spare;
+        uint8_t *g = calloc(total, 512);
+        memcpy(g, disk, APP_START * 512);
+        memcpy(g + (size_t)(APP_START + extra) * 512, disk + (size_t)APP_START * 512, (size_t)(TOTAL - APP_START) * 512);
+        disk = g;
+        apm(0, 6, 1, APP_START - 1, "Apple", "Apple_partition_map");
+        apm(1, 6, APP_START + extra, APP_SEC, "MFS application region", "MFS");
+        apm(2, 6, MEDIA_START + extra, MEDIA_SEC, "MFS media region", "MFS");
+        apm(3, 6, APP_START, 16384, "Linux swap", "Image");
+        apm(4, 6, APP_START + 16384, 16384, "/var", "EXT2");
+        apm(5, 6, TOTAL + extra, spare, "Extra", "Apple_Free");
+        uint8_t *swap = disk + (size_t)APP_START * 512;
+        memset(swap, 0xff, 64);
+        memcpy(swap + 4086, "SWAP-SPACE", 10);
+        strcpy((char *)disk + (size_t)(APP_START + 16384) * 512 + 1024, "old var contents");
+    }
+
+    /* --bare: consistent, with the empty swap and /var entries an MFS Tools backup leaves behind */
+    if (argc > 2 && !strcmp(argv[2], "--bare")) {
+        apm(0, 10, 1, APP_START - 1, "Apple", "Apple_partition_map");
+        apm(1, 10, APP_START, APP_SEC, "MFS application region", "MFS");
+        apm(2, 10, MEDIA_START, MEDIA_SEC, "MFS media region", "MFS");
+        for (int i = 3; i < 10; i++)
+            apm(i, 10, APP_START, 0, "Unused", "Apple_Free");
+    }
+
     /* optional: byte-swap the whole disk like a Series 1 dd conv=swab dump */
     if (swab)
         for (size_t i = 0; i < (size_t)TOTAL * 512; i += 2) {
@@ -243,7 +274,7 @@ int main(int argc, char **argv)
         }
     FILE *f = fopen(argv[1], "wb");
     if (!f) return 1;
-    fwrite(disk, 512, TOTAL, f);
+    fwrite(disk, 512, total, f);
     fclose(f);
     return 0;
 }

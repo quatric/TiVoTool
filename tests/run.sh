@@ -169,6 +169,33 @@ fi
 # MFS Live writer: refuses a disk without the boot partitions instead of writing a backup WinMFS cannot use
 $TT backup $T/plain.img $T/l.tbk -f live >/dev/null 2>&1 && fail "live backup of a disk without boot partitions was accepted"
 ok "MFS Live backup refuses a disk without kernel/root/var partitions"
+# restore with other swap and /var sizes: MFS moves and still checks out
+$B/mkimage $T/layout.img --layout
+rm -f $T/sized.img
+$TT restore $T/layout.img $T/sized.img --swap 16 --var 12 >/dev/null 2>&1 || fail "resized restore"
+$TT mfsck $T/sized.img >/dev/null 2>&1 || fail "resized volume check"
+$TT cat $T/layout.img /MFS/Recording/stream4 > $T/layout.bin && [ -s $T/layout.bin ] || fail "layout stream"
+$TT cat $T/sized.img /MFS/Recording/stream4 | cmp - $T/layout.bin || fail "resized stream"
+$TT info $T/sized.img > $T/parts.txt || fail "resized partition list"
+grep -q "Linux swap .* 32768 " $T/parts.txt || fail "swap size"
+grep -q "/var .* 24576 " $T/parts.txt || fail "var size"
+grep -q "old var contents" $T/sized.img && fail "/var was not blanked"
+# 16 MiB of swap: 4096 pages, so 128 full bitmap words with page 0 cleared
+[ "$(xxd -p -s $((64 * 512)) -l 4 $T/sized.img)" = fffffffe ] || fail "swap header"
+$TT restore $T/layout.img $T/small.img --var 8 --swap 8 >/dev/null 2>&1 || fail "same sizes"
+cmp $T/layout.img $T/small.img || fail "unchanged sizes must copy exactly"
+$TT backup $T/layout.img $T/no.img --swap 16 >/dev/null 2>&1 && fail "backup accepted --swap"
+# empty entries 8 and 9 become swap and /var
+$B/mkimage $T/bare.img --bare
+rm -f $T/made.img
+$TT restore $T/bare.img $T/made.img --swap 8 --var 8 >/dev/null 2>&1 || fail "create swap and /var"
+$TT info $T/made.img > $T/parts.txt || fail "created partition list"
+grep -q "8 *Linux swap *Swap .* 16384 " $T/parts.txt || fail "created swap"
+grep -q "9 */var *Ext2 .* 16384 " $T/parts.txt || fail "created var"
+$TT mfsck $T/made.img >/dev/null 2>&1 || fail "volume check after creating"
+$TT cat $T/made.img /MFS/Recording/stream4 | cmp - $T/layout.bin || fail "stream after creating"
+ok "restore with resized swap and /var"
+
 # optional: real backups. TT_REAL_LIVE=/path/to/a.tbk checks restore(original) == restore(live backup written by us)
 if [ -n "$TT_REAL_LIVE" ]; then
     $TT restore "$TT_REAL_LIVE" $T/rl_a.img >/dev/null 2>&1 || fail "restore of real backup"

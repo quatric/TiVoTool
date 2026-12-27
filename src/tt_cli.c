@@ -73,7 +73,7 @@ static void usage(void)
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
         "  backup <disk> <out> [-f raw|vhd|tbk|tbk3|live] [--swab|--no-swab] [--truncate]   (--truncate: raw only, stop after the last used data)\n"
         "                                    image a drive (device, raw, vhd, zip) to .img/.vhd/.tbk/.bak\n"
-        "  restore <in> <disk> [--yes] [--swab|--no-swab]\n"
+        "  restore <in> <disk> [--yes] [--swab|--no-swab] [--swap MiB] [--var MiB]\n"
         "                                    write an image or .tbk/.bak onto a drive or file\n"
         "  mfsexpand <image> [--apply]       show (or add) unused space as an extra MFS pair\n"
         "  mfsadd <disk> <app#> <media#> [--apply]   add two existing MFS partitions to the volume set\n"
@@ -333,7 +333,15 @@ static int copy_opts(int argc, char **argv, int first, tt_copy_opts *o)
             o->swab_out = 0;
         else if (!strcmp(argv[i], "--yes"))
             o->force = 1;
-        else if (!strcmp(argv[i], "--truncate"))
+        else if ((!strcmp(argv[i], "--swap") || !strcmp(argv[i], "--var")) && i + 1 < argc) {
+            uint64_t *size = argv[i][2] == 's' ? &o->swap_mib : &o->var_mib;
+            char *end;
+            *size = strtoull(argv[++i], &end, 10);
+            if (*end || !*size) {
+                fprintf(stderr, "tivotool: %s takes a size in MiB\n", argv[i - 1]);
+                return -1;
+            }
+        } else if (!strcmp(argv[i], "--truncate"))
             o->truncate = 1;
         else if (!strcmp(argv[i], "--watch-stdin"))
             watch_stdin(); /* used by the app: a line or EOF on stdin stops the job */

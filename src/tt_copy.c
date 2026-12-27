@@ -1168,8 +1168,23 @@ static int write_out(tt_disk *d, int src_swabbed, const char *dst, const tt_copy
     return 0;
 }
 
+/* write_out, with swap and /var resized first when asked */
+static int write_sized(tt_disk *d, int src_swabbed, const char *dst, const tt_copy_opts *o, char *err, size_t el)
+{
+    if (!o->swap_mib && !o->var_mib) return write_out(d, src_swabbed, dst, o, err, el);
+    tt_disk *r = tt_disk_resized(d, o->swap_mib, o->var_mib, err, el);
+    if (!r) return -1;
+    int rc = write_out(r, src_swabbed, dst, o, err, el);
+    tt_disk_close(r);
+    return rc;
+}
+
 int tt_backup(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el)
 {
+    if (o->swap_mib || o->var_mib) {
+        err_(err, el, "--swap and --var apply to restore only", NULL);
+        return -1;
+    }
     tt_disk *d = tt_disk_open(src, 0, NULL, err, el);
     if (!d) return -1;
     int rc = write_out(d, d->swab, dst, o, err, el);
@@ -1199,11 +1214,15 @@ int tt_restore(const char *src, const char *dst, const tt_copy_opts *o, char *er
             tt_bak_close(b);
             return -1;
         }
-        int rc = write_out(bd, tt_bak_swapped(b), dst, o, err, el);
+        int rc = write_sized(bd, tt_bak_swapped(b), dst, o, err, el);
         tt_bak_close(b);
         return rc;
     }
-    return tt_backup(src, dst, o, err, el);
+    tt_disk *d = tt_disk_open(src, 0, NULL, err, el);
+    if (!d) return -1;
+    int rc = write_sized(d, d->swab, dst, o, err, el);
+    tt_disk_close(d);
+    return rc;
 }
 
 /* ------------------------------------------------------------------ editing a file inside an image or backup */
