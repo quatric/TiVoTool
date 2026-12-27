@@ -1865,6 +1865,71 @@ int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n)
     return bad;
 }
 
+/* ------------------------------------------------------------ mfssupersize
+ * The active disk configuration record (/Config/DiskConfigurations/Active) holds DiskConfiguration objects (schema
+ * type 112) whose MaxDiskSize attribute (id 20, int) limits how far the TiVo will let the media region grow. Setting it
+ * to the maximum lets the TiVo use the whole drive. The record is patched in place (same size), so nothing else moves. */
+#define MFS_DISKCONF_PATH "/Config/DiskConfigurations/Active"
+#define MFS_DISKCONF_TYPE 112
+#define MFS_MAXDISKSIZE_ATTR 20
+
+typedef struct {
+    uint8_t *base;
+    int le;
+    uint32_t value;
+    uint32_t old[16];
+    int n;
+} supersize_ctx;
+
+static int supersize_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uint8_t *a, const uint8_t *end)
+{
+    supersize_ctx *c = ud;
+    size_t l = 0;
+    (void)fsid;
+    (void)id;
+    if (type != MFS_DISKCONF_TYPE || c->n >= 16) return 0;
+    const uint8_t *v = attr_find(a, end, MFS_MAXDISKSIZE_ATTR, c->le, &l);
+    if (!v || l != 4) return 0;
+    c->old[c->n++] = g32(v, c->le);
+    p32(c->base + (size_t)(v - c->base), c->value, c->le);
+    return 0;
+}
+
+/* Build the patched copy of the active disk configuration record with MaxDiskSize = value. Returns the number of
+ * MaxDiskSize values found (0 or less means failure; msg says why). *out is malloc'd and must be freed by the caller.
+ * *oldv receives the first value found before the change. */
+int tt_mfs_supersize_plan(tt_mfs *m, uint32_t value, uint8_t **out, size_t *outlen, uint32_t *oldv, char *msg, size_t n)
+{
+    uint32_t fsid = tt_mfs_resolve(m, MFS_DISKCONF_PATH);
+    tt_inode in;
+    if (!fsid || tt_mfs_inode(m, fsid, &in) || in.type != 8) {
+        snprintf(msg, n, "%s not found or not a database object", MFS_DISKCONF_PATH);
+        return -1;
+    }
+    uint64_t sz = tt_inode_bytes(&in);
+    if (sz < 24 || sz > 1 << 20) {
+        snprintf(msg, n, "%s has an unexpected size (%llu bytes)", MFS_DISKCONF_PATH, (unsigned long long)sz);
+        return -1;
+    }
+    uint8_t *b = malloc((size_t)sz);
+    if (!b || tt_mfs_read(m, &in, 0, b, (size_t)sz) != (int64_t)sz) {
+        free(b);
+        snprintf(msg, n, "cannot read %s", MFS_DISKCONF_PATH);
+        return -1;
+    }
+    supersize_ctx c = {b, m->lsb, value, {0}, 0};
+    db_walk(b, (size_t)sz, fsid, m->lsb, supersize_cb, &c);
+    if (c.n == 0) {
+        free(b);
+        snprintf(msg, n, "no DiskConfiguration/MaxDiskSize in %s", MFS_DISKCONF_PATH);
+        return -1;
+    }
+    *out = b;
+    *outlen = (size_t)sz;
+    *oldv = c.old[0];
+    return c.n;
+}
+
 /* ------------------------------------------------------------------ editing */
 /* Replace the contents of an existing MFS file in place. The new data must fit the file's current allocation (growing a
  * file is not supported). The data sectors are written first, then the inode (and its mirror sector) with a fresh

@@ -63,6 +63,7 @@ static void usage(void)
         "                                    write an image or .tbk/.bak onto a drive or file\n"
         "  mfsexpand <image> [--apply]       show (or add) unused space as an extra MFS pair\n"
         "  mfsadd <disk> <app#> <media#> [--apply]   add two existing MFS partitions to the volume set\n"
+        "  mfssupersize <image> [--size N] [--apply] [--yes] [--out new-backup]   set the disk configuration MaxDiskSize (default max) so the TiVo can use the whole drive; dry run unless --apply\n"
         "  verify <image> [--zones]          check volume header and zone map checksums (and zone map rebuild)\n"
         "  titles <image>                    list recording titles stored in the MFS database\n"
         "  osver <image>                     TiVo software version (MFS SwSystem records, /etc/build-version, boot parameters)\n"
@@ -466,6 +467,90 @@ static int cmd_put(int argc, char **argv)
     printf("%s %s (%ld bytes) in %s\n", create ? "created" : "replaced", pos[1], l, done);
     if (tt_last_undo()[0])
         printf("old contents saved; to undo: tivotool put %s %s \"%s\"\n", pos[0], pos[1], tt_last_undo());
+    return 0;
+}
+
+static int cmd_mfssupersize(int argc, char **argv)
+{
+    /* mfssupersize <image|vhd|tbk|bak> [--size N] [--apply] [--yes] [--out new-backup]
+     * Sets the disk configuration's MaxDiskSize (default 2147483647, the largest value) so the TiVo can use the whole drive.
+     * Dry run unless --apply. */
+    const char *path = NULL, *out = NULL;
+    uint32_t size = 0x7fffffffu;
+    int apply = 0, yes = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--apply"))
+            apply = 1;
+        else if (!strcmp(argv[i], "--yes"))
+            yes = 1;
+        else if (!strcmp(argv[i], "--size") && i + 1 < argc)
+            size = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc)
+            out = argv[++i];
+        else if (!path)
+            path = argv[i];
+    }
+    if (!path) {
+        fprintf(stderr, "usage: tivotool mfssupersize <image|vhd|tbk|bak> [--size N] [--apply] [--yes] [--out new-backup]\n");
+        return 2;
+    }
+    char e[300] = "";
+    tt_image *im = tt_image_open(path, NULL, e, sizeof e);
+    if (!im) {
+        fprintf(stderr, "tivotool: %s: %s\n", path, e);
+        return 1;
+    }
+    tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
+    tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
+    if (!m) {
+        fprintf(stderr, "tivotool: %s: %s\n", path, d ? e : "no MFS volume found");
+        tt_image_close(im);
+        return 1;
+    }
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    uint32_t oldv = 0;
+    int nfound = tt_mfs_supersize_plan(m, size, &buf, &len, &oldv, e, sizeof e);
+    tt_mfs_close(m);
+    tt_image_close(im);
+    if (nfound <= 0) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        free(buf);
+        return 1;
+    }
+    printf("MaxDiskSize: %u -> %u (%d DiskConfiguration value%s)\n", oldv, size, nfound, nfound == 1 ? "" : "s");
+    if (oldv == size) {
+        printf("already set to %u; nothing to change\n", size);
+        free(buf);
+        return 0;
+    }
+    if (!apply) {
+        free(buf);
+        printf("dry run only: nothing was written. Re-run with --apply to change the disk (back it up first).\n");
+        return 0;
+    }
+    char pref[16] = "";
+    int drive = tt_is_drive_path(path);
+    if (!yes && (drive || !(tt_pref_get("edit_warning", pref, sizeof pref) && !strcmp(pref, "off")))) {
+        if (drive) fprintf(stderr, "%s\n", TT_DRIVE_WARNING);
+        fprintf(stderr, "%s [y/N] ", TT_EDIT_WARNING);
+        char a[16] = "";
+        if (!fgets(a, sizeof a, stdin) || (a[0] != 'y' && a[0] != 'Y')) {
+            free(buf);
+            fprintf(stderr, "tivotool: not changed\n");
+            return 1;
+        }
+    }
+    char done[1100] = "";
+    int rc = tt_edit_file(path, "/MFS/Config/DiskConfigurations/Active", buf, len, out, done, sizeof done, e, sizeof e);
+    free(buf);
+    if (rc) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
+    printf("MaxDiskSize set to %u in %s\n", size, done);
+    if (tt_last_undo()[0])
+        printf("old contents saved; to undo: tivotool put %s %s \"%s\"\n", path, "/MFS/Config/DiskConfigurations/Active", tt_last_undo());
     return 0;
 }
 
@@ -925,6 +1010,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "restore") || !strcmp(c, "convert")) return cmd_restore(argc, argv);
     if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
     if (!strcmp(c, "put")) return cmd_put(argc, argv);
+    if (!strcmp(c, "mfssupersize")) return cmd_mfssupersize(argc, argv);
     if (!strcmp(c, "drives")) return cmd_drives();
 #ifndef _WIN32
     if (!strcmp(c, "openfd") && argc == 1) return tt_fd_pass(argv[0]); /* for the GUI, through pkexec */
