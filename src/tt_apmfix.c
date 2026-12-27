@@ -1,7 +1,7 @@
 /* Partition table repairs for drives grown by MFS Tools on Series 4 and later units (behavior of mfsaddfix, apmfix and
  * 8TBprep). The TiVo reformats or divorces a drive whose added partitions sit past entry 14, so these fold them back.
- * Only the partition map and the volume header change; no partition data is moved. The whole result is built and checked
- * in memory before the first sector is written. */
+ * Only the partition map and the volume header change; no partition data is moved. The whole result is built and
+ * checked in memory before the first sector is written. */
 #include "tt.h"
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +15,8 @@ static uint32_t g32(const uint8_t *p, int le)
 }
 static void s32(uint8_t *p, uint32_t v, int le)
 {
-    for (int i = 0; i < 4; i++) p[le ? i : 3 - i] = (uint8_t)(v >> (8 * i));
+    for (int i = 0; i < 4; i++)
+        p[le ? i : 3 - i] = (uint8_t)(v >> (8 * i));
 }
 static void s64(uint8_t *p, uint64_t v, int le)
 {
@@ -30,7 +31,10 @@ typedef struct {
     int n, le;
 } apmw;
 
-static int is_type(const tt_part *p, const char *t) { return !strncmp(p->type, t, strlen(t)); }
+static int is_type(const tt_part *p, const char *t)
+{
+    return !strncmp(p->type, t, strlen(t));
+}
 
 /* 32-bit entry to TiVo's 64-bit layout */
 static void widen(apmw *m, int i)
@@ -118,7 +122,8 @@ int tt_apm_repair(tt_disk *d, int op, int drop, int apply, const char *save, cha
         goto out;
     }
     int floor = op == TT_FIX_8TB ? 15 : op == TT_FIX_APM ? 16 : 13;
-    while (m->n > floor && is_type(&m->p[m->n - 1], "Apple_Free")) m->n--;
+    while (m->n > floor && is_type(&m->p[m->n - 1], "Apple_Free"))
+        m->n--;
 
     int want = op == TT_FIX_8TB ? 15 : 16;
     if (m->n != want) {
@@ -126,7 +131,8 @@ int tt_apm_repair(tt_disk *d, int op, int drop, int apply, const char *save, cha
         rc = 1;
         goto out;
     }
-    for (int i = 1; i < m->n; i++) widen(m, i);
+    for (int i = 1; i < m->n; i++)
+        widen(m, i);
 
     const char *from, *to = "";
     char tobuf[48];
@@ -187,7 +193,8 @@ int tt_apm_repair(tt_disk *d, int op, int drop, int apply, const char *save, cha
         }
         m->n = 14;
     }
-    for (int i = 0; i < m->n; i++) s32(m->e[i] + 4, (uint32_t)m->n, m->le);
+    for (int i = 0; i < m->n; i++)
+        s32(m->e[i] + 4, (uint32_t)m->n, m->le);
 
     /* partition 10 starts with the volume header and ends with its copy */
     const tt_part *app = &d->parts[9];
@@ -232,7 +239,8 @@ int tt_apm_repair(tt_disk *d, int op, int drop, int apply, const char *save, cha
     uint8_t zero[512] = {0};
     for (int i = 0; !rc && i < orig; i++)
         if (tt_write(d->src, 512 + (uint64_t)i * 512, i < m->n ? m->e[i] : zero, 512)) rc = -1;
-    if (rc) snprintf(msg, n, "writing failed; the old sectors are in %s", save);
+    if (rc)
+        snprintf(msg, n, "writing failed; the old sectors are in %s", save);
     else if (tt_apm_parse(d)) {
         snprintf(msg, n, "the new partition map does not parse; restore %s", save);
         rc = -1;

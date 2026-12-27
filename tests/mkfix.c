@@ -11,12 +11,14 @@ static int le;
 
 static void put(uint8_t *p, uint64_t v, int bytes)
 {
-    for (int i = 0; i < bytes; i++) p[le ? i : bytes - 1 - i] = (uint8_t)(v >> (8 * i));
+    for (int i = 0; i < bytes; i++)
+        p[le ? i : bytes - 1 - i] = (uint8_t)(v >> (8 * i));
 }
 static uint64_t get(const uint8_t *p, int bytes)
 {
     uint64_t v = 0;
-    for (int i = 0; i < bytes; i++) v |= (uint64_t)p[le ? i : bytes - 1 - i] << (8 * i);
+    for (int i = 0; i < bytes; i++)
+        v |= (uint64_t)p[le ? i : bytes - 1 - i] << (8 * i);
     return v;
 }
 static uint32_t crc(const uint8_t *d, size_t n)
@@ -26,7 +28,8 @@ static uint32_t crc(const uint8_t *d, size_t n)
     uint32_t c = 0;
     for (size_t i = 0; i < n; i++) {
         c ^= (i >= 8 && i < 12) ? pat[i - 8] : d[i];
-        for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0xedb88320u : c >> 1;
+        for (int k = 0; k < 8; k++)
+            c = c & 1 ? (c >> 1) ^ 0xedb88320u : c >> 1;
     }
     return c;
 }
@@ -91,7 +94,6 @@ int main(int argc, char **argv)
     }
     uint8_t *h = img[app];
     printf("devlist %.132s\n", (char *)h + 0x24);
-    printf("header %s\n",
-           get(h + 8, 4) == crc(h, 280) && !memcmp(h, img[app + size - 1], 512) ? "ok" : "BAD");
+    printf("header %s\n", get(h + 8, 4) == crc(h, 280) && !memcmp(h, img[app + size - 1], 512) ? "ok" : "BAD");
     return 0;
 }
