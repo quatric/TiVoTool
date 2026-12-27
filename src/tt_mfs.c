@@ -1,4 +1,5 @@
 /* MFS, the TiVo media file system: volume sets, zone maps, inodes, directories. */
+#include <stdarg.h>
 #include "tt.h"
 #include "tt_os.h"
 
@@ -1002,12 +1003,71 @@ int tt_mfs_recording_title(tt_mfs *m, uint32_t stream_fsid, char *title, size_t 
         return 0;
     }
 }
+typedef struct {
+    char *out;
+    size_t n, w;
+    int le;
+} dump_ctx;
+
+static void dump_put(dump_ctx *c, const char *fmt, ...)
+{
+    if (c->w + 1 >= c->n) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(c->out + c->w, c->n - c->w, fmt, ap);
+    va_end(ap);
+    if (r > 0) c->w += (size_t)r < c->n - c->w ? (size_t)r : c->n - c->w - 1;
+}
+
+/* attribute: u8 value type in the top two bits (int, string, object, file), u8 id, u16 length including these 4 */
+static int dump_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uint8_t *a, const uint8_t *end)
+{
+    dump_ctx *c = ud;
+    dump_put(c, "object %u/%u type %u\n", fsid, id, type);
+    while (a + 4 <= end) {
+        unsigned l = g16(a + 2, c->le);
+        if (l < 4 || a + l > end) break;
+        unsigned vt = a[0] >> 6;
+        const uint8_t *v = a + 4;
+        size_t vl = l - 4;
+        dump_put(c, "  %u %s:", a[1], vt == 0 ? "int" : vt == 1 ? "string" : vt == 2 ? "object" : "file");
+        if (vt == 1) {
+            for (size_t i = 0; i < vl && v[i];) {
+                size_t k = 0;
+                while (i + k < vl && v[i + k]) k++;
+                dump_put(c, " \"");
+                for (size_t j = 0; j < k; j++) dump_put(c, "%c", v[i + j] >= 32 && v[i + j] < 127 ? v[i + j] : '?');
+                dump_put(c, "\"");
+                i += k + 1;
+            }
+        } else if (vt == 2) {
+            for (size_t i = 0; i + 8 <= vl; i += 8) dump_put(c, " %u/%u", g32(v + i, c->le), g32(v + i + 4, c->le));
+        } else {
+            for (size_t i = 0; i + 4 <= vl; i += 4) dump_put(c, " %d", (int)g32(v + i, c->le));
+        }
+        dump_put(c, "\n");
+        a += (l + 3) & ~3u;
+    }
+    return 0;
+}
+
 int tt_mfs_dump_object(tt_mfs *m, uint32_t fsid, char *out, size_t n)
 {
-    (void)m;
-    (void)fsid;
-    if (n) out[0] = 0;
-    return -1;
+    if (!n) return -1;
+    out[0] = 0;
+    tt_inode in;
+    if (tt_mfs_inode(m, fsid, &in) || in.type != 8) return -1;
+    uint64_t sz = tt_inode_bytes(&in);
+    if (sz < 24 || sz > 1 << 20) return -1;
+    uint8_t *b = malloc((size_t)sz);
+    if (!b || tt_mfs_read(m, &in, 0, b, (size_t)sz) != (int64_t)sz) {
+        free(b);
+        return -1;
+    }
+    dump_ctx c = {out, n, 0, m->lsb};
+    db_walk(b, (size_t)sz, fsid, m->lsb, dump_cb, &c);
+    free(b);
+    return 0;
 }
 
 int tt_mfs_nzones(tt_mfs *m)
@@ -1929,6 +1989,177 @@ int tt_mfs_supersize_plan(tt_mfs *m, uint32_t value, uint8_t **out, size_t *outl
     *outlen = (size_t)sz;
     *oldv = c.old[0];
     return c.n;
+}
+
+/* ---------------------------------------------- repairs known from mfstools and mfs-utils */
+
+/* Boot block (sector 0) of Series 5 and later drives: bytes 2 and 3 name the boot partitions (3/6 or 6/3). When they
+ * are lost, the "root=/dev/sdaN" string in the boot parameters still says which one was in use (from mfstools'
+ * bootsectorfix). b is changed in place. Returns 0 fixed, 1 nothing to do, -1 cannot tell. */
+int tt_bootfix_block(uint8_t b[512], char *msg, size_t n)
+{
+    if (b[0] != 0x92 || b[1] != 0x14) {
+        snprintf(msg, n, "not a Series 5 or later boot block (signature %02x%02x)", b[0], b[1]);
+        return -1;
+    }
+    if ((b[2] == 3 && b[3] == 6) || (b[2] == 6 && b[3] == 3)) {
+        snprintf(msg, n, "the boot partition is already set to %u; nothing to change", b[2]);
+        return 1;
+    }
+    int at = 4;
+    while (at < 64 && memcmp(b + at, "sda", 3)) at++;
+    if (at >= 64) {
+        snprintf(msg, n, "no root partition found in the boot parameters");
+        return -1;
+    }
+    if (at < 14 || memcmp(b + at - 9, "oot=/dev/", 9)) {
+        snprintf(msg, n, "the boot parameters are not in the expected form");
+        return -1;
+    }
+    char part = (char)b[at + 3];
+    if (part != '4' && part != '7') {
+        snprintf(msg, n, "the root partition sda%c is not one of the two standard ones (4 or 7)", part);
+        return -1;
+    }
+    b[2] = part == '4' ? 3 : 6;
+    b[3] = part == '4' ? 6 : 3;
+    b[at - 10] = 'r';
+    snprintf(msg, n, "root is sda%c: boot partition set to %u", part, b[2]);
+    return 0;
+}
+
+/* Volume header of a unit that had TiVo's approved eSATA expander: mfstools rewrites these two fields so the TiVo stops
+ * expecting the external drive. h is changed in place. Returns 0 changed, 1 nothing to do, -1 not supported. */
+int tt_mfs_divorce_header(uint8_t h[512], int is64, int le, char *msg, size_t n)
+{
+    if (!is64) {
+        snprintf(msg, n, "only 64-bit volumes carry the external storage mark (this one is 32-bit)");
+        return -1;
+    }
+    if (memcmp(h + 0x0c, "TiVo", 4)) {
+        snprintf(msg, n, "no external storage mark in the volume header; nothing to change");
+        return 1;
+    }
+    memcpy(h + 0x0c, "Dish", 4);
+    memset(h + 0x14, 0xff, 4);
+    crc_set(h, VH64_SIZE, 8, le);
+    snprintf(msg, n, "external storage mark removed");
+    return 0;
+}
+
+/* Mark the volume so the TiVo cleans up recordings whose video is missing (MFS_MAGIC_CLEAN, used by mfstools after a
+ * shrunk restore). Series 2 and later only. */
+static int markclean_header(uint8_t h[512], int is64, int le, char *msg, size_t n)
+{
+    uint32_t magic = 0x37353136u | (is64 ? MFS_MAGIC_64BIT : 0);
+    size_t at = le ? 0 : 4;
+    if (g32(h + at, le) == magic) {
+        snprintf(msg, n, "the volume is already marked for cleanup");
+        return 1;
+    }
+    p32(h + at, magic, le);
+    crc_set(h, is64 ? VH64_SIZE : VH32_SIZE, 8, le);
+    snprintf(msg, n, "volume marked for cleanup at next boot");
+    return 0;
+}
+
+/* op 0 divorce, 1 markclean. Writes the header and its copy; before receives the old header sector. */
+int tt_mfs_header_op(tt_disk *d, int op, int apply, uint8_t before[512], char *msg, size_t n)
+{
+    tt_mfs *m = tt_mfs_open(d, msg, n);
+    if (!m) return -1;
+    int rc = -1;
+    uint8_t h[512];
+    memcpy(h, m->hdr, 512);
+    memcpy(before, m->hdr, 512);
+    if (!crc_ok(h, m->is64 ? VH64_SIZE : VH32_SIZE, 8, m->lsb)) {
+        snprintf(msg, n, "the volume header checksum does not verify; refusing to write");
+        goto out;
+    }
+    if (op == 1 && d->swab) {
+        snprintf(msg, n, "Series 1 drives do not accept the cleanup mark");
+        goto out;
+    }
+    rc = op == 0 ? tt_mfs_divorce_header(h, m->is64, m->lsb, msg, n) : markclean_header(h, m->is64, m->lsb, msg, n);
+    if (rc == 0 && apply && (vol_write(m, 0, h, 1) || vol_write(m, m->vols[0].sectors - 1, h, 1))) {
+        snprintf(msg, n, "could not write the volume header");
+        rc = -1;
+    }
+out:
+    tt_mfs_close(m);
+    return rc;
+}
+
+/* Capacity lock of the Toshiba SD-H400 (behavior of mfs-utils' sd-h400_unlock): the active disk configuration holds
+ * DiskPartition objects (schema type 111, Id 16, SizeInKb 17). Id 11 is the clips area, Id 10 the user area; -1 means
+ * "use what is left". Exactly one of each must be there. */
+typedef struct {
+    uint8_t *base;
+    int le;
+    uint32_t clips, user, oldclips, olduser;
+    int nclips, nuser;
+} caplock_ctx;
+
+static int caplock_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const uint8_t *a, const uint8_t *end)
+{
+    caplock_ctx *c = ud;
+    size_t li = 0, ls = 0;
+    (void)fsid;
+    (void)id;
+    if (type != 111) return 0;
+    const uint8_t *pid = attr_find(a, end, 16, c->le, &li);
+    const uint8_t *size = attr_find(a, end, 17, c->le, &ls);
+    if (!pid || li != 4 || !size || ls != 4) return 0;
+    uint32_t which = g32(pid, c->le);
+    if (which == 11) {
+        c->nclips++;
+        c->oldclips = g32(size, c->le);
+        p32(c->base + (size_t)(size - c->base), c->clips, c->le);
+    } else if (which == 10) {
+        c->nuser++;
+        c->olduser = g32(size, c->le);
+        p32(c->base + (size_t)(size - c->base), c->user, c->le);
+    }
+    return 0;
+}
+
+int tt_mfs_caplock_patch(uint8_t *b, size_t len, int le, uint32_t clips, uint32_t user, uint32_t old[2], char *msg,
+                         size_t n)
+{
+    caplock_ctx c = {b, le, clips, user, 0, 0, 0, 0};
+    db_walk(b, len, 0, le, caplock_cb, &c);
+    if (c.nclips != 1 || c.nuser != 1) {
+        snprintf(msg, n, "the disk configuration has no matching clips and user partitions; this disk has no such lock");
+        return -1;
+    }
+    old[0] = c.oldclips;
+    old[1] = c.olduser;
+    return 0;
+}
+
+int tt_mfs_caplock_plan(tt_mfs *m, uint32_t clips, uint32_t user, uint8_t **out, size_t *outlen, uint32_t old[2],
+                        char *msg, size_t n)
+{
+    uint32_t fsid = tt_mfs_resolve(m, MFS_DISKCONF_PATH);
+    tt_inode in;
+    if (!fsid || tt_mfs_inode(m, fsid, &in) || in.type != 8) {
+        snprintf(msg, n, "%s not found or not a database object", MFS_DISKCONF_PATH);
+        return -1;
+    }
+    uint64_t sz = tt_inode_bytes(&in);
+    uint8_t *b = sz >= 24 && sz <= 1 << 20 ? malloc((size_t)sz) : NULL;
+    if (!b || tt_mfs_read(m, &in, 0, b, (size_t)sz) != (int64_t)sz) {
+        free(b);
+        snprintf(msg, n, "cannot read %s", MFS_DISKCONF_PATH);
+        return -1;
+    }
+    if (tt_mfs_caplock_patch(b, (size_t)sz, m->lsb, clips, user, old, msg, n)) {
+        free(b);
+        return -1;
+    }
+    *out = b;
+    *outlen = (size_t)sz;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ editing */

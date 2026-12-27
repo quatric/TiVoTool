@@ -202,4 +202,15 @@ echo "$out" | grep -q "command f0 count 81 lba b5 0e 9c device a0" || fail "qunl
 "$B/tivotool" qunlock $T/plain.img --yes >/dev/null 2>&1 && fail "qunlock accepted an image file"
 ok "qunlock registers and drive-only guard"
 
+# repairs: a dry run writes nothing, markclean keeps every checksum valid, divorce refuses a 32-bit volume
+$B/mkimage $T/fix.img >/dev/null
+cp $T/fix.img $T/fix.orig
+"$B/tivotool" markclean $T/fix.img >/dev/null || fail "markclean dry run"
+cmp -s $T/fix.img $T/fix.orig || fail "markclean dry run wrote"
+"$B/tivotool" markclean $T/fix.img --apply --yes --save $T/vh.bin >/dev/null || fail "markclean apply"
+"$B/tivotool" verify $T/fix.img | grep -q "checksums are correct" || fail "markclean broke a checksum"
+"$B/tivotool" divorce $T/fix.img >/dev/null 2>&1 && fail "divorce accepted a 32-bit volume"
+"$B/tivotool" bootfix $T/fix.img >/dev/null 2>&1 && fail "bootfix accepted a disk without a Series 5 boot block"
+ok "markclean, divorce and bootfix guards"
+
 echo "all tests passed"

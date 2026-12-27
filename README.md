@@ -53,6 +53,16 @@ Verified on real Series 1, Series 2 and DirecTV images; not confirmed on 64-bit 
 
 `mfsadd` / `mfsexpand` default to a dry run; `--apply` writes. 32-bit (Series 1 to TiVo HD) and 64-bit (Roamio-class) MFS are both supported. The checksum code is verified against real volumes (`tivotool verify`), and the zone-map builder reproduces the layout of every real zone map (`verify --zones`: 0 differences on real Series 1/2/3, TiVo HD and Roamio images). An expanded copy of a real Sony image, and of the Roamio image (7 zone maps, all checksums valid, media region grew, tree still lists), re-verify and re-open. None of this has been tried on a physical TiVo drive or booted in a TiVo: work on an image or a backup first.
 
+Repairs known from mfstools and mfs-utils, all dry runs unless `--apply` is passed:
+
+- `bootfix <disk>`: restores the boot partition bytes of a Series 5 or later drive from the `root=` boot parameter (mfstools `bootsectorfix`).
+- `divorce <disk>`: removes the mark left by TiVo's eSATA expander from a 64-bit volume header, as mfstools does on restore. 32-bit volumes have no such mark.
+- `markclean <disk>`: has the TiVo clean up recordings whose video is missing (Series 2 and later).
+- `capunlock <image>`: lifts the Toshiba SD-H400 capacity lock (clips and user area sizes in the active disk configuration).
+- `dumpobj <image> <path|fsid>`: prints a database object.
+
+`bootfix`, `divorce` and `markclean` save the sector they overwrite (`--save`). None of these has been tried on real TiVo hardware.
+
 `qunlock <drive>` unlocks a capacity-locked Quantum drive from an early TiVo, sending the same vendor ATA command (`0xF0`) as the DOS `qunlock.exe`. It identifies the drive first and refuses non-Quantum models unless `--force` is given; `--dry-run` prints the registers without touching anything. Power cycle the drive afterwards. It needs root or administrator rights and a connection that passes ATA commands through (a direct IDE/SATA port; many USB adapters do not). Linux and Windows only, and not yet tried on a real locked drive.
 
 `mfscopy <source> <dest>` copies a whole TiVo drive, image or backup to another drive or image (the same write path as `restore`). `--expand` then adds an MFS pair in the unused space of a larger destination, and `--supersize` raises `MaxDiskSize`. It copies every sector; it does not shrink or filter recordings.

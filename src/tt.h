@@ -342,6 +342,15 @@ void tt_sfx_enable(int on);
 int tt_sfx_enabled(void);
 void tt_sfx(int id);
 
+/* repairs: boot block, eSATA divorce, cleanup mark, SD-H400 capacity lock */
+int tt_bootfix_block(uint8_t b[512], char *msg, size_t n);
+int tt_mfs_divorce_header(uint8_t h[512], int is64, int le, char *msg, size_t n);
+int tt_mfs_header_op(tt_disk *d, int op, int apply, uint8_t before[512], char *msg, size_t n);
+int tt_mfs_caplock_patch(uint8_t *b, size_t len, int le, uint32_t clips, uint32_t user, uint32_t old[2], char *msg,
+                         size_t n);
+int tt_mfs_caplock_plan(tt_mfs *m, uint32_t clips, uint32_t user, uint8_t **out, size_t *outlen, uint32_t old[2],
+                        char *msg, size_t n);
+
 /* qunlock: the ATA task file the DOS qunlock.exe writes, sent to a Quantum drive */
 typedef struct {
     uint8_t features, count, lbal, lbam, lbah, device, command;

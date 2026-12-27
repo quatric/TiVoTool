@@ -56,6 +56,11 @@ static void usage(void)
         "  put <image> <mfs path> <file> [--new]   replace an MFS file's contents (--new: create a small file, up to 452 bytes, experimental) (img, fixed vhd in place; tbk/bak are restored once to <name>-edited.img, edit that from then on; --out writes a backup); --yes skips the warning\n"
         "  cat <image> <path>                write a file to stdout\n"
         "  qunlock <drive> [--yes] [--force] [--dry-run]   unlock a capacity-locked Quantum drive (Linux, Windows)\n"
+        "  bootfix <disk> [--apply]          repair the boot partition bytes of a Series 5+ drive\n"
+        "  divorce <disk> [--apply]          drop the eSATA expander mark from a 64-bit volume header\n"
+        "  markclean <disk> [--apply]        have the TiVo clean up recordings with missing video (Series 2+)\n"
+        "  capunlock <image> [--apply]       lift the Toshiba SD-H400 capacity lock\n"
+        "  dumpobj <image> <path|fsid>       print an MFS database object\n"
         "  drives                            list plugged-in drives (ls, get and put work on them; needs root/admin)\n"
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
         "  backup <disk> <out> [-f raw|vhd|tbk|tbk3|live] [--swab|--no-swab] [--truncate]   (--truncate: raw only, stop after the last used data)\n"
@@ -667,6 +672,217 @@ static int cmd_qunlock(int argc, char **argv)
     return 0;
 }
 
+/* confirmation shared by the commands that change a disk in place */
+static int confirm_write(const char *path, int yes)
+{
+    if (yes) return 1;
+    if (tt_is_drive_path(path)) fprintf(stderr, "%s\n", TT_DRIVE_WARNING);
+    fprintf(stderr, "%s [y/N] ", TT_EDIT_WARNING);
+    char a[16] = "";
+    if (fgets(a, sizeof a, stdin) && (a[0] == 'y' || a[0] == 'Y')) return 1;
+    fprintf(stderr, "tivotool: not changed\n");
+    return 0;
+}
+
+/* keep the sector that is about to be overwritten; never replaces an existing file */
+static int save_sector(const char *file, const uint8_t b[512])
+{
+    FILE *f = fopen(file, "rb");
+    if (f) {
+        fclose(f);
+        fprintf(stderr, "tivotool: %s already exists; move it or name another with --save\n", file);
+        return -1;
+    }
+    f = fopen(file, "wb");
+    int ok = f && fwrite(b, 1, 512, f) == 512;
+    if (f && fclose(f)) ok = 0;
+    if (!ok) fprintf(stderr, "tivotool: cannot save the old sector to %s; nothing changed\n", file);
+    return ok ? 0 : -1;
+}
+
+static int cmd_fix(const char *cmd, int argc, char **argv)
+{
+    /* bootfix|divorce|markclean <disk> [--apply] [--yes] [--save file] */
+    const char *path = NULL, *save = NULL;
+    int apply = 0, yes = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--apply"))
+            apply = 1;
+        else if (!strcmp(argv[i], "--yes"))
+            yes = 1;
+        else if (!strcmp(argv[i], "--save") && i + 1 < argc)
+            save = argv[++i];
+        else if (argv[i][0] != '-' && !path)
+            path = argv[i];
+        else {
+            fprintf(stderr, "tivotool: unknown option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!path) {
+        fprintf(stderr, "usage: tivotool %s <disk> [--apply] [--yes] [--save file]\n", cmd);
+        return 2;
+    }
+    if (!save) save = !strcmp(cmd, "bootfix") ? "block0-backup.bin" : "volume-header-backup.bin";
+    char e[256] = "";
+    tt_disk *d = tt_disk_open(path, apply, NULL, e, sizeof e);
+    if (!d) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
+    uint8_t before[512], b[512];
+    int rc;
+    if (!strcmp(cmd, "bootfix")) {
+        if (tt_read(d->src, 0, b, 512)) {
+            snprintf(e, sizeof e, "cannot read the boot block");
+            rc = -1;
+        } else {
+            memcpy(before, b, 512);
+            rc = tt_bootfix_block(b, e, sizeof e);
+        }
+    } else
+        rc = tt_mfs_header_op(d, strcmp(cmd, "divorce") != 0, 0, before, e, sizeof e);
+    if (rc < 0) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        tt_disk_close(d);
+        return 1;
+    }
+    printf("%s\n", e);
+    if (rc == 1 || !apply) {
+        if (rc == 0) printf("dry run only: nothing was written. Re-run with --apply to change the disk.\n");
+        tt_disk_close(d);
+        return 0;
+    }
+    if (!confirm_write(path, yes) || save_sector(save, before)) {
+        tt_disk_close(d);
+        return 1;
+    }
+    if (!strcmp(cmd, "bootfix"))
+        rc = tt_write(d->src, 0, b, 512) ? -1 : 0;
+    else
+        rc = tt_mfs_header_op(d, strcmp(cmd, "divorce") != 0, 1, before, e, sizeof e);
+    tt_disk_close(d);
+    if (rc) {
+        fprintf(stderr, "tivotool: writing failed; the old sector is in %s\n", save);
+        return 1;
+    }
+    printf("written; the old sector is saved in %s\n", save);
+    return 0;
+}
+
+static int cmd_capunlock(int argc, char **argv)
+{
+    /* capunlock <image> [--clips-kb N] [--user-kb N] [--apply] [--yes] [--out new-backup] */
+    const char *path = NULL, *out = NULL;
+    uint32_t clips = 10000000u, user = 0xffffffffu;
+    int apply = 0, yes = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--apply"))
+            apply = 1;
+        else if (!strcmp(argv[i], "--yes"))
+            yes = 1;
+        else if (!strcmp(argv[i], "--clips-kb") && i + 1 < argc)
+            clips = (uint32_t)strtoll(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--user-kb") && i + 1 < argc)
+            user = (uint32_t)strtoll(argv[++i], NULL, 10);
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc)
+            out = argv[++i];
+        else if (argv[i][0] != '-' && !path)
+            path = argv[i];
+        else {
+            fprintf(stderr, "tivotool: unknown option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!path) {
+        fprintf(stderr, "usage: tivotool capunlock <image|vhd|tbk|bak> [--clips-kb N] [--user-kb N] [--apply] [--yes] "
+                        "[--out new-backup]\n");
+        return 2;
+    }
+    char e[300] = "";
+    tt_image *im = tt_image_open(path, NULL, e, sizeof e);
+    if (!im) {
+        fprintf(stderr, "tivotool: %s: %s\n", path, e);
+        return 1;
+    }
+    tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
+    tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
+    if (!m) {
+        fprintf(stderr, "tivotool: %s: %s\n", path, d ? e : "no MFS volume found");
+        tt_image_close(im);
+        return 1;
+    }
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    uint32_t old[2] = {0, 0};
+    int rc = tt_mfs_caplock_plan(m, clips, user, &buf, &len, old, e, sizeof e);
+    tt_mfs_close(m);
+    tt_image_close(im);
+    if (rc) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
+    printf("clips area: %d -> %d KB\nuser area: %d -> %d KB (-1: all that is left)\n", (int)old[0], (int)clips,
+           (int)old[1], (int)user);
+    if ((old[0] == clips && old[1] == user) || !apply) {
+        free(buf);
+        printf(apply ? "already set; nothing to change\n"
+                     : "dry run only: nothing was written. Re-run with --apply to change the disk.\n");
+        return 0;
+    }
+    if (!confirm_write(path, yes)) {
+        free(buf);
+        return 1;
+    }
+    char done[1100] = "";
+    rc = tt_edit_file(path, "/MFS/Config/DiskConfigurations/Active", buf, len, out, done, sizeof done, e, sizeof e);
+    free(buf);
+    if (rc) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
+    printf("capacity lock changed in %s\n", done);
+    if (tt_last_undo()[0])
+        printf("old contents saved; to undo: tivotool put %s /MFS/Config/DiskConfigurations/Active \"%s\"\n", path,
+               tt_last_undo());
+    return 0;
+}
+
+static int cmd_dumpobj(int argc, char **argv)
+{
+    /* dumpobj <image> <mfs path|fsid>: print the attributes of a database object */
+    if (argc != 2) {
+        fprintf(stderr, "usage: tivotool dumpobj <image> <mfs path|fsid>\n");
+        return 2;
+    }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 1;
+    char e[256] = "";
+    tt_disk *d = im->disk ? im->disk : (im->bak ? tt_bak_disk(im->bak) : NULL);
+    tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
+    int rc = 1;
+    if (!m)
+        fprintf(stderr, "tivotool: %s\n", d ? e : "no MFS volume found");
+    else {
+        const char *p = argv[1];
+        if (!strncmp(p, "/MFS/", 5)) p += 4;
+        uint32_t fsid = tt_mfs_resolve(m, p);
+        size_t cap = 1 << 20;
+        char *out = tt_xrealloc(NULL, cap);
+        out[0] = 0;
+        if (!fsid || tt_mfs_dump_object(m, fsid, out, cap) < 0)
+            fprintf(stderr, "tivotool: %s is not a database object\n", argv[1]);
+        else {
+            fputs(out, stdout);
+            rc = 0;
+        }
+        free(out);
+        tt_mfs_close(m);
+    }
+    tt_image_close(im);
+    return rc;
+}
+
 static int cmd_drives(void)
 {
     tt_drive d[32];
@@ -1127,6 +1343,9 @@ int main(int argc, char **argv)
     if (!strcmp(c, "mfscopy")) return cmd_mfscopy(argc, argv);
     if (!strcmp(c, "drives")) return cmd_drives();
     if (!strcmp(c, "qunlock")) return cmd_qunlock(argc, argv);
+    if (!strcmp(c, "bootfix") || !strcmp(c, "divorce") || !strcmp(c, "markclean")) return cmd_fix(c, argc, argv);
+    if (!strcmp(c, "capunlock")) return cmd_capunlock(argc, argv);
+    if (!strcmp(c, "dumpobj")) return cmd_dumpobj(argc, argv);
 #ifndef _WIN32
     if (!strcmp(c, "openfd") && argc == 1) return tt_fd_pass(argv[0]); /* for the GUI, through pkexec */
 #endif
