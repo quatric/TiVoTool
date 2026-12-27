@@ -100,3 +100,11 @@ Tested on a synthetic image and a real DVR image (same-content replace); the mac
 ---
 
 More open-source projects from [quatric software](https://quatricsoftware.com/).
+
+### Partition table repairs
+
+For a drive that MFS Tools grew and the TiVo now wants to divorce or reformat. All three only rewrite the partition map and the volume header, are dry runs without `--apply`, and save the old sectors first (`--save`, default `partition-map-backup.bin`).
+
+- `tivotool mfsaddfix <disk>`: Series 5 and later. Moves partitions 15 and 16 into free placeholder slots. With no free slot it refuses unless `--drop-added` is given, which removes them and loses what is stored only there.
+- `tivotool apmfix <disk>`: Series 4. Merges partitions 15 and 16.
+- `tivotool 8tbprep <disk>`: Series 4. Merges 12 and 13 and moves 15 to 13, freeing a slot for an 8 TB upgrade.

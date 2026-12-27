@@ -2033,6 +2033,28 @@ int tt_bootfix_block(uint8_t b[512], char *msg, size_t n)
     return 0;
 }
 
+/* Replace the trailing partition names `from` in a volume header's device list with `to` (shorter or empty). */
+int tt_mfs_header_devlist(uint8_t h[512], int le, const char *from, const char *to, char *msg, size_t n)
+{
+    int is64 = (g32(h + (le ? 0 : 4), le) & MFS_MAGIC_64BIT) != 0;
+    size_t vh = is64 ? VH64_SIZE : VH32_SIZE, max = is64 ? 132 : 128;
+    if (!crc_ok(h, vh, 8, le)) {
+        snprintf(msg, n, "the volume header checksum does not verify; refusing to write");
+        return -1;
+    }
+    char list[133] = "";
+    memcpy(list, h + 0x24, max);
+    size_t len = strlen(list), fl = strlen(from);
+    if (len < fl || strcmp(list + len - fl, from) || strlen(to) > fl) {
+        snprintf(msg, n, "the volume header does not end with \"%s\"", from + 1);
+        return -1;
+    }
+    memset(h + 0x24 + len - fl, 0, fl);
+    memcpy(h + 0x24 + len - fl, to, strlen(to));
+    crc_set(h, vh, 8, le);
+    return 0;
+}
+
 /* Volume header of a unit that had TiVo's approved eSATA expander: mfstools rewrites these two fields so the TiVo stops
  * expecting the external drive. h is changed in place. Returns 0 changed, 1 nothing to do, -1 not supported. */
 int tt_mfs_divorce_header(uint8_t h[512], int is64, int le, char *msg, size_t n)

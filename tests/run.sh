@@ -213,4 +213,29 @@ cmp -s $T/fix.img $T/fix.orig || fail "markclean dry run wrote"
 "$B/tivotool" bootfix $T/fix.img >/dev/null 2>&1 && fail "bootfix accepted a disk without a Series 5 boot block"
 ok "markclean, divorce and bootfix guards"
 
+# partition table repairs: dry runs write nothing; the result keeps a valid header naming the surviving partitions
+fixcase() { # name kind command
+    "$B/mkfix" make $T/$1.img $2 || fail "mkfix $2"
+    cp $T/$1.img $T/$1.orig
+    "$B/tivotool" $3 $T/$1.img >/dev/null || fail "$3 dry run"
+    cmp -s $T/$1.img $T/$1.orig || fail "$3 dry run wrote"
+    "$B/tivotool" $3 $T/$1.img --apply --yes --save $T/$1.map >/dev/null || fail "$3 apply"
+    out=$("$B/mkfix" check $T/$1.img)
+    echo "$out" | grep -q "^header ok" || fail "$3 header: $out"
+}
+fixcase a5 s5 mfsaddfix
+echo "$out" | grep -q "^parts 14" && echo "$out" | grep -q "^p2 1024 300 " &&
+    echo "$out" | grep -q "^devlist /dev/sda10 /dev/sda11 /dev/sda2$" || fail "mfsaddfix result: $out"
+fixcase a4 s4 apmfix
+echo "$out" | grep -q "^parts 15" && echo "$out" | grep -q "^p15 1024 300 " &&
+    echo "$out" | grep -q "^devlist /dev/sda10 /dev/sda11 /dev/sda15$" || fail "apmfix result: $out"
+fixcase a8 8tb 8tbprep
+echo "$out" | grep -q "^parts 14" && echo "$out" | grep -q "^p13 1024 100 " &&
+    echo "$out" | grep -q "^devlist /dev/sda10 /dev/sda11 /dev/sda12 /dev/sda13$" || fail "8tbprep result: $out"
+"$B/mkfix" make $T/full.img full && cp $T/full.img $T/full.orig
+"$B/tivotool" mfsaddfix $T/full.img --apply --yes --save $T/full.map >/dev/null 2>&1 && fail "mfsaddfix dropped partitions unasked"
+cmp -s $T/full.img $T/full.orig || fail "refused mfsaddfix wrote"
+"$B/tivotool" apmfix $T/full.img >/dev/null 2>&1 && fail "apmfix accepted a Series 5 drive"
+ok "mfsaddfix, apmfix and 8tbprep"
+
 echo "all tests passed"

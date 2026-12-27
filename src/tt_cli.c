@@ -60,6 +60,9 @@ static void usage(void)
         "  divorce <disk> [--apply]          drop the eSATA expander mark from a 64-bit volume header\n"
         "  markclean <disk> [--apply]        have the TiVo clean up recordings with missing video (Series 2+)\n"
         "  capunlock <image> [--apply]       lift the Toshiba SD-H400 capacity lock\n"
+        "  mfsaddfix <disk> [--apply]       fold partitions added by MFS Tools back in (Series 5+)\n"
+        "  apmfix <disk> [--apply]           merge partitions 15 and 16 (Series 4)\n"
+        "  8tbprep <disk> [--apply]          free a partition slot for an 8 TB upgrade (Series 4)\n"
         "  dumpobj <image> <path|fsid>       print an MFS database object\n"
         "  drives                            list plugged-in drives (ls, get and put work on them; needs root/admin)\n"
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
@@ -770,6 +773,57 @@ static int cmd_fix(const char *cmd, int argc, char **argv)
     return 0;
 }
 
+static int cmd_apmfix(const char *cmd, int argc, char **argv)
+{
+    /* mfsaddfix|apmfix|8tbprep <disk> [--apply] [--yes] [--save file] [--drop-added] */
+    const char *path = NULL, *save = "partition-map-backup.bin";
+    int apply = 0, yes = 0, drop = 0;
+    int op = !strcmp(cmd, "mfsaddfix") ? TT_FIX_MFSADD : !strcmp(cmd, "apmfix") ? TT_FIX_APM : TT_FIX_8TB;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--apply"))
+            apply = 1;
+        else if (!strcmp(argv[i], "--yes"))
+            yes = 1;
+        else if (op == TT_FIX_MFSADD && !strcmp(argv[i], "--drop-added"))
+            drop = 1;
+        else if (!strcmp(argv[i], "--save") && i + 1 < argc)
+            save = argv[++i];
+        else if (argv[i][0] != '-' && !path)
+            path = argv[i];
+        else {
+            fprintf(stderr, "tivotool: unknown option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!path) {
+        fprintf(stderr, "usage: tivotool %s <disk> [--apply] [--yes] [--save file]%s\n", cmd,
+                op == TT_FIX_MFSADD ? " [--drop-added]" : "");
+        return 2;
+    }
+    char e[256] = "";
+    tt_disk *d = tt_disk_open(path, apply, NULL, e, sizeof e);
+    if (!d) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
+    int rc = tt_apm_repair(d, op, drop, 0, save, e, sizeof e);
+    if (rc == 0 && apply) {
+        printf("%s\n", e);
+        if (!confirm_write(path, yes)) {
+            tt_disk_close(d);
+            return 1;
+        }
+        rc = tt_apm_repair(d, op, drop, 1, save, e, sizeof e);
+        if (!rc) printf("written; the old sectors are saved in %s\n", save);
+    } else if (rc >= 0) {
+        printf("%s\n", e);
+        if (!rc) printf("dry run only: nothing was written. Re-run with --apply to change the disk.\n");
+    }
+    if (rc < 0) fprintf(stderr, "tivotool: %s\n", e);
+    tt_disk_close(d);
+    return rc < 0;
+}
+
 static int cmd_capunlock(int argc, char **argv)
 {
     /* capunlock <image> [--clips-kb N] [--user-kb N] [--apply] [--yes] [--out new-backup] */
@@ -1345,6 +1399,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "qunlock")) return cmd_qunlock(argc, argv);
     if (!strcmp(c, "bootfix") || !strcmp(c, "divorce") || !strcmp(c, "markclean")) return cmd_fix(c, argc, argv);
     if (!strcmp(c, "capunlock")) return cmd_capunlock(argc, argv);
+    if (!strcmp(c, "mfsaddfix") || !strcmp(c, "apmfix") || !strcmp(c, "8tbprep")) return cmd_apmfix(c, argc, argv);
     if (!strcmp(c, "dumpobj")) return cmd_dumpobj(argc, argv);
 #ifndef _WIN32
     if (!strcmp(c, "openfd") && argc == 1) return tt_fd_pass(argv[0]); /* for the GUI, through pkexec */

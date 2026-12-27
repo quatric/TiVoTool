@@ -27,7 +27,7 @@ ifeq ($(FUSE),1)
   endif
 endif
 
-CORE = tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet tt_live tt_qunlock
+CORE = tt_io tt_disk tt_mfs tt_ext tt_bak tt_image tt_copy tt_serve tt_extra tt_mobipeg tt_fuse tt_decrypt tt_sfx tt_tivonet tt_live tt_qunlock tt_apmfix
 ifeq ($(UNAME_S),Darwin)
   CORE   += tt_http_mac
   CFLAGS += -DTT_NATIVE_HTTP
@@ -71,10 +71,13 @@ $(BUILD)/tivotool: $(COREOBJ) $(BUILD)/tt_cli.o
 $(BUILD)/mkimage: tests/mkimage.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@ $(LDLIBS)
 
+$(BUILD)/mkfix: tests/mkfix.c | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $<
+
 $(BUILD)/mktivo: tests/mktivo.c src/tt_decrypt.c src/tt_turing_boxes.h | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
 
-test: $(BUILD)/tivotool $(BUILD)/mkimage $(BUILD)/mktivo
+test: $(BUILD)/tivotool $(BUILD)/mkimage $(BUILD)/mktivo $(BUILD)/mkfix
 	sh tests/run.sh $(BUILD)
 
 $(BUILD):
