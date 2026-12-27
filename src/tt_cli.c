@@ -63,6 +63,7 @@ static void usage(void)
         "                                    write an image or .tbk/.bak onto a drive or file\n"
         "  mfsexpand <image> [--apply]       show (or add) unused space as an extra MFS pair\n"
         "  mfsadd <disk> <app#> <media#> [--apply]   add two existing MFS partitions to the volume set\n"
+        "  mfscopy <source> <dest> [--expand] [--supersize] [--yes]   copy a TiVo drive or image to another, optionally using the extra space\n"
         "  mfssupersize <image> [--size N] [--apply] [--yes] [--out new-backup]   set the disk configuration MaxDiskSize (default max) so the TiVo can use the whole drive; dry run unless --apply\n"
         "  verify <image> [--zones]          check volume header and zone map checksums (and zone map rebuild)\n"
         "  titles <image>                    list recording titles stored in the MFS database\n"
@@ -556,6 +557,52 @@ static int cmd_mfssupersize(int argc, char **argv)
     return 0;
 }
 
+static int cmd_mfscopy(int argc, char **argv)
+{
+    /* mfscopy <source> <dest> [--expand] [--supersize] [--yes] [--swab|--no-swab]
+     * Copy a TiVo drive (or image/backup) to another drive or image, optionally adding an MFS pair in the new drive's
+     * extra space and raising MaxDiskSize. */
+    char *pass[16];
+    int np = 0, expand = 0, super = 0, yes = 0;
+    if (argc < 2) {
+        fprintf(stderr, "usage: tivotool mfscopy <source> <dest> [--expand] [--supersize] [--yes] [--swab|--no-swab]\n");
+        return 2;
+    }
+    if (!strcmp(argv[0], argv[1])) {
+        fprintf(stderr, "tivotool: the source and destination are the same\n");
+        return 2;
+    }
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--expand"))
+            expand = 1;
+        else if (!strcmp(argv[i], "--supersize"))
+            super = 1;
+        else if (np < 16) {
+            if (!strcmp(argv[i], "--yes")) yes = 1;
+            pass[np++] = argv[i];
+        }
+    }
+    int rc = cmd_restore(np, pass);
+    if (rc) return rc;
+    if (expand) {
+        char apply[] = "--apply";
+        char *a[] = {argv[1], apply};
+        if ((rc = cmd_mfsexpand(2, a))) {
+            fprintf(stderr, "tivotool: the copy succeeded but the volume was not expanded\n");
+            return rc;
+        }
+    }
+    if (super) {
+        char apply[] = "--apply", y[] = "--yes";
+        char *a[] = {argv[1], apply, y};
+        if ((rc = cmd_mfssupersize(yes ? 3 : 2, a))) {
+            fprintf(stderr, "tivotool: the copy succeeded but MaxDiskSize was not changed\n");
+            return rc;
+        }
+    }
+    return 0;
+}
+
 static int cmd_drives(void)
 {
     tt_drive d[32];
@@ -1013,6 +1060,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "mfsexpand") || !strcmp(c, "mfsadd")) return cmd_mfsexpand(argc, argv);
     if (!strcmp(c, "put")) return cmd_put(argc, argv);
     if (!strcmp(c, "mfssupersize")) return cmd_mfssupersize(argc, argv);
+    if (!strcmp(c, "mfscopy")) return cmd_mfscopy(argc, argv);
     if (!strcmp(c, "drives")) return cmd_drives();
 #ifndef _WIN32
     if (!strcmp(c, "openfd") && argc == 1) return tt_fd_pass(argv[0]); /* for the GUI, through pkexec */
