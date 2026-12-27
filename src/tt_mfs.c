@@ -2074,23 +2074,26 @@ int tt_mfs_divorce_header(uint8_t h[512], int is64, int le, char *msg, size_t n)
     return 0;
 }
 
-/* Mark the volume so the TiVo cleans up recordings whose video is missing (MFS_MAGIC_CLEAN, used by mfstools after a
- * shrunk restore). Series 2 and later only. */
-static int markclean_header(uint8_t h[512], int is64, int le, char *msg, size_t n)
+/* Set the volume state word (mfstools' mfsck -m). "Clean" has the TiVo remove recordings whose video is missing, as
+ * mfstools does after a shrunk restore; the others are the states that start a repair pass at boot. Series 2 and later. */
+static int state_header(uint8_t h[512], int is64, int le, int state, char *msg, size_t n)
 {
-    uint32_t magic = 0x37353136u | (is64 ? MFS_MAGIC_64BIT : 0);
+    static const uint32_t word[] = {0x37353136u, 0xABBAFEEDu, 0x37353033u, 0x37353134u, 0x37353135u};
+    static const char *const name[] = {"clean", "ok", "fschk", "logchk", "dbchk"};
+    if (state < 0 || state >= 5) return -1;
+    uint32_t magic = word[state] | (is64 ? MFS_MAGIC_64BIT : 0);
     size_t at = le ? 0 : 4;
     if (g32(h + at, le) == magic) {
-        snprintf(msg, n, "the volume is already marked for cleanup");
+        snprintf(msg, n, "the volume is already marked %s", name[state]);
         return 1;
     }
     p32(h + at, magic, le);
     crc_set(h, is64 ? VH64_SIZE : VH32_SIZE, 8, le);
-    snprintf(msg, n, "volume marked for cleanup at next boot");
+    snprintf(msg, n, "volume marked %s for the next boot", name[state]);
     return 0;
 }
 
-/* op 0 divorce, 1 markclean. Writes the header and its copy; before receives the old header sector. */
+/* op 0 divorce, 1 + state otherwise (1 = clean). Writes the header and its copy; before receives the old header sector. */
 int tt_mfs_header_op(tt_disk *d, int op, int apply, uint8_t before[512], char *msg, size_t n)
 {
     tt_mfs *m = tt_mfs_open(d, msg, n);
@@ -2103,11 +2106,11 @@ int tt_mfs_header_op(tt_disk *d, int op, int apply, uint8_t before[512], char *m
         snprintf(msg, n, "the volume header checksum does not verify; refusing to write");
         goto out;
     }
-    if (op == 1 && d->swab) {
-        snprintf(msg, n, "Series 1 drives do not accept the cleanup mark");
+    if (op && d->swab) {
+        snprintf(msg, n, "Series 1 drives do not accept volume state marks");
         goto out;
     }
-    rc = op == 0 ? tt_mfs_divorce_header(h, m->is64, m->lsb, msg, n) : markclean_header(h, m->is64, m->lsb, msg, n);
+    rc = op == 0 ? tt_mfs_divorce_header(h, m->is64, m->lsb, msg, n) : state_header(h, m->is64, m->lsb, op - 1, msg, n);
     if (rc == 0 && apply && (vol_write(m, 0, h, 1) || vol_write(m, m->vols[0].sectors - 1, h, 1))) {
         snprintf(msg, n, "could not write the volume header");
         rc = -1;
@@ -2608,3 +2611,283 @@ out:
     free(buf);
     return rc;
 }
+
+/* ======================================================================
+ * Consistency check: the tests of mfstools' mfsck (zone map chain and bitmaps, inodes, block ownership). Read only. */
+typedef struct {
+    uint64_t first, last, min, blocks, freesec;
+    int type;
+    uint8_t *used;   /* per the zone map */
+    uint32_t *owner; /* fsid of the inode that claims each block */
+} fz;
+
+typedef struct {
+    tt_mfs *m;
+    void (*out)(void *, const char *);
+    void *ud;
+    int bad;
+    fz z[256];
+    int nz;
+} fsck_ctx;
+
+static void fsck_say(fsck_ctx *c, int problem, const char *fmt, ...)
+{
+    char line[320];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    c->bad += problem;
+    if (!problem || c->bad <= 200) c->out(c->ud, line);
+}
+
+#define U64 (unsigned long long)
+
+static void fsck_zones(fsck_ctx *c)
+{
+    tt_mfs *m = c->m;
+    int le = m->lsb, w = m->is64;
+    const uint8_t *h = m->hdr;
+    uint64_t sec = w ? g64(h + 0xd0, le) : g32(h + 0xc4, le);
+    uint64_t bak = w ? g64(h + 0xd8, le) : g32(h + 0xc8, le);
+    uint64_t len = w ? g64(h + 0xe0, le) : g32(h + 0xcc, le);
+    uint64_t nsize = 0, nmin = 0;
+    for (int k = 0; sec && len && len < 4096 && k < 256; k++) {
+        uint8_t *z = malloc((size_t)len * 512);
+        if (!z) return;
+        if (vol_read(m, sec, z, (size_t)len)) {
+            if (!(m->partial && k)) fsck_say(c, 1, "zone %d is unreadable", k);
+            free(z);
+            return;
+        }
+        uint64_t zsec = w ? g64(z, le) : g32(z, le), zbak = w ? g64(z + 8, le) : g32(z + 4, le);
+        uint64_t zlen = w ? g32(z + 76, le) : g32(z + 8, le);
+        fz *f = &c->z[c->nz];
+        f->first = w ? g64(z + 40, le) : g32(z + 44, le);
+        f->last = w ? g64(z + 48, le) : g32(z + 48, le);
+        f->min = w ? g32(z + 80, le) : g32(z + 56, le);
+        f->freesec = w ? g64(z + 64, le) : g32(z + 60, le);
+        f->type = (int)g32(z + (w ? 92 : 32), le);
+        uint64_t size = w ? g64(z + 56, le) : g32(z + 52, le);
+        uint32_t order = g32(z + (w ? 104 : 68), le);
+        if (zsec != sec) fsck_say(c, 1, "zone %d sector %llu differs from the pointer %llu", k, U64 zsec, U64 sec);
+        if (zbak != bak) fsck_say(c, 1, "zone %d backup sector %llu differs from the pointer %llu", k, U64 zbak, U64 bak);
+        if (zlen != len) fsck_say(c, 1, "zone %d length %llu differs from the pointer %llu", k, U64 zlen, U64 len);
+        if (k && size != nsize) fsck_say(c, 1, "zone %d size differs from the previous zone's pointer", k);
+        if (k && f->min != nmin) fsck_say(c, 1, "zone %d block size differs from the previous zone's pointer", k);
+        if (f->first > f->last || size != f->last - f->first + 1)
+            fsck_say(c, 1, "zone %d size %llu does not match sectors %llu-%llu", k, U64 size, U64 f->first, U64 f->last);
+        if (f->last >= m->total && !m->partial) fsck_say(c, 1, "zone %d ends past the volume set", k);
+        for (int j = 0; j < c->nz; j++)
+            if (f->first <= c->z[j].last && f->last >= c->z[j].first) fsck_say(c, 1, "zones %d and %d overlap", j, k);
+        if (!f->min || size % f->min) fsck_say(c, 1, "zone %d size is not a multiple of its block size", k);
+        f->blocks = f->min ? size / f->min : 0;
+        if (f->blocks > (1u << 28) || order > 40) {
+            fsck_say(c, 1, "zone %d has an impossible size", k);
+            free(z);
+            return;
+        }
+        f->used = malloc(f->blocks ? (size_t)f->blocks : 1);
+        f->owner = calloc(f->blocks ? (size_t)f->blocks : 1, 4);
+        if (!f->used || !f->owner) {
+            free(z);
+            free(f->used);
+            free(f->owner);
+            return;
+        }
+        memset(f->used, 1, (size_t)f->blocks);
+        c->nz++;
+        const uint8_t *cur = z + (w ? ZH64_SIZE : ZH32_SIZE) + 4 * (size_t)order, *end = z + len * 512;
+        uint64_t freeb = 0, levelbits = f->blocks;
+        for (uint32_t L = 0; L < order; L++, levelbits /= 2) {
+            if (cur + 16 > end || cur + 16 + (size_t)g32(cur + 12, le) * 4 > end) {
+                fsck_say(c, 1, "zone %d bitmap %u runs past the zone map", k, L);
+                break;
+            }
+            uint64_t nbits = g32(cur, le), nints = g32(cur + 12, le), cnt = 0;
+            if (nbits < levelbits) fsck_say(c, 1, "zone %d bitmap %u has too few bits", k, L);
+            if (nbits > nints * 32) {
+                fsck_say(c, 1, "zone %d bitmap %u has more bits than words", k, L);
+                nbits = nints * 32;
+            }
+            for (uint64_t i = 0; i < nbits; i++) {
+                if (!(g32(cur + 16 + 4 * (i / 32), le) & 1u << (31 - i % 32))) continue;
+                cnt++;
+                if ((i + 1) << L > f->blocks) {
+                    fsck_say(c, 1, "zone %d bitmap %u frees space beyond the zone", k, L);
+                    continue;
+                }
+                freeb += 1ull << L;
+                for (uint64_t b = i << L; b < (i + 1) << L; b++) {
+                    if (!f->used[b]) fsck_say(c, 1, "zone %d block %llu is free twice", k, U64 b);
+                    f->used[b] = 0;
+                }
+            }
+            if (cnt != g32(cur + 4, le)) fsck_say(c, 1, "zone %d bitmap %u free count is wrong", k, L);
+            cur += 16 + (size_t)((g32(cur, le) + 57) / 32) * 4;
+        }
+        if (freeb * f->min != f->freesec)
+            fsck_say(c, 1, "zone %d free space %llu does not match the header's %llu", k, U64(freeb * f->min),
+                     U64 f->freesec);
+        if (w) {
+            sec = g64(z + 16, le);
+            bak = g64(z + 24, le);
+            nsize = g64(z + 32, le);
+            len = g32(z + 72, le);
+            nmin = g32(z + 84, le);
+        } else {
+            sec = g32(z + 12, le);
+            bak = g32(z + 16, le);
+            len = g32(z + 20, le);
+            nsize = g32(z + 24, le);
+            nmin = g32(z + 28, le);
+        }
+        free(z);
+        if (bak == 0xdeadbeef) break;
+    }
+}
+
+typedef struct {
+    fsck_ctx *c;
+    uint32_t fsid, num;
+    int type;
+    uint64_t total;
+} fsck_run;
+
+static int fsck_extent(uint64_t start, uint64_t count, void *ud)
+{
+    fsck_run *r = ud;
+    fsck_ctx *c = r->c;
+    r->total += count;
+    fz *f = NULL;
+    for (int i = 0; i < c->nz; i++)
+        if (start >= c->z[i].first && start <= c->z[i].last) f = &c->z[i];
+    if (!f) {
+        if (!c->m->partial)
+            fsck_say(c, 1, "inode %u fsid %u: extent at %llu is not in any zone", r->num, r->fsid, U64 start);
+        return 0;
+    }
+    if (f->type != (r->type == 2 ? 2 : 1))
+        fsck_say(c, 1, "inode %u fsid %u: extent at %llu is in the wrong kind of zone", r->num, r->fsid, U64 start);
+    if (!f->min || (start - f->first) % f->min || count % f->min) {
+        fsck_say(c, 1, "inode %u fsid %u: extent at %llu is not aligned to the zone block size", r->num, r->fsid,
+                 U64 start);
+        return 0;
+    }
+    uint64_t b = (start - f->first) / f->min, n = count / f->min;
+    if (b + n > f->blocks) {
+        fsck_say(c, 1, "inode %u fsid %u: extent at %llu runs past its zone", r->num, r->fsid, U64 start);
+        return 0;
+    }
+    int overlap = 0, isfree = 0;
+    uint32_t other = 0;
+    for (uint64_t i = b; i < b + n; i++) {
+        if (f->owner[i]) overlap = 1, other = f->owner[i];
+        if (!f->used[i]) isfree = 1;
+        f->owner[i] = r->fsid;
+    }
+    if (overlap)
+        fsck_say(c, 1, "inode %u fsid %u: extent at %llu overlaps fsid %u", r->num, r->fsid, U64 start, other);
+    if (isfree)
+        fsck_say(c, 1, "inode %u fsid %u: extent at %llu is marked free in the zone map", r->num, r->fsid, U64 start);
+    return 0;
+}
+
+int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud)
+{
+    if (m->hk) return -1;
+    fsck_ctx *c = calloc(1, sizeof *c);
+    uint8_t *chain = c && m->inodes ? calloc(1, m->inodes) : NULL; /* bit 0 flag needed, bit 1 flag set */
+    if (!chain) {
+        free(c);
+        return -1;
+    }
+    c->m = m;
+    c->out = out;
+    c->ud = ud;
+    int le = m->lsb;
+    char msg[256];
+    if (tt_mfs_verify(m, msg, sizeof msg) > 0) fsck_say(c, 1, "%s", msg);
+    if (m->partial) fsck_say(c, 0, "note: partitions are missing from this image; their zones are not checked");
+    fsck_zones(c);
+
+    uint32_t usedinodes = 0, sig = m->is64 ? 0xD1231EBCu : 0x91231EBCu;
+    for (uint32_t n = 0; n < m->inodes; n++) {
+        tt_inode in;
+        if (tt_mfs_inode_by_num(m, n, &in)) {
+            fsck_say(c, 1, "inode %u is unreadable", n);
+            continue;
+        }
+        const uint8_t *r = in.raw;
+        if (g32(r + 44, le) != sig) {
+            fsck_say(c, 1, "inode %u has signature %08x", n, g32(r + 44, le));
+            continue;
+        }
+        if (!crc_ok(r, 512, 48, le)) fsck_say(c, 1, "inode %u checksum mismatch", n);
+        if (in.flags & INODE_CHAINED) chain[n] |= 2;
+        if (!in.fsid) {
+            if (in.refcount) fsck_say(c, 1, "inode %u has %u references and no fsid", n, in.refcount);
+            if (in.numblocks) fsck_say(c, 1, "inode %u is free but still has data blocks", n);
+            continue;
+        }
+        usedinodes++;
+        uint32_t home = (uint32_t)((uint64_t)in.fsid * MFS_FSID_HASH) % m->inodes;
+        for (uint32_t i = home; i != n; i = (i + 1) % m->inodes)
+            chain[i] |= 1;
+        if (g32(r + 16, le) != n) fsck_say(c, 1, "inode %u fsid %u records inode number %u", n, in.fsid, g32(r + 16, le));
+        if (!in.refcount) fsck_say(c, 1, "inode %u fsid %u has no references", n, in.fsid);
+        int stream = in.type == 2, incore = (in.flags & (INODE_DATA | INODE_DATA2)) != 0;
+        uint32_t total_bs = g32(r + 20, le);
+        if (!stream && in.type != 1 && in.type != 4 && in.type != 8)
+            fsck_say(c, 1, "inode %u fsid %u has unknown type %d", n, in.fsid, in.type);
+        if (stream) {
+            if (in.blocksize != total_bs) fsck_say(c, 1, "inode %u fsid %u stream block sizes differ", n, in.fsid);
+            if (in.size < in.blockused)
+                fsck_say(c, 1, "inode %u fsid %u stream uses more blocks than it has", n, in.fsid);
+        } else if (in.blocksize || in.blockused || total_bs)
+            fsck_say(c, 1, "inode %u fsid %u is not a stream but has stream block sizes", n, in.fsid);
+        if (r[41] != (stream ? 1 : 2))
+            fsck_say(c, 1, "inode %u fsid %u is marked for data type %d", n, in.fsid, r[41]);
+        /* a stream only has to cover what was written: its reserved size is often trimmed after recording */
+        uint64_t bytes = stream ? (uint64_t)in.blockused * in.blocksize : in.size;
+        if (incore) {
+            if (stream) fsck_say(c, 1, "inode %u fsid %u is a stream with data in the inode", n, in.fsid);
+            if (in.numblocks) fsck_say(c, 1, "inode %u fsid %u has inline data and extents", n, in.fsid);
+            if (in.size > 512 - 0x3c) fsck_say(c, 1, "inode %u fsid %u inline data is too large", n, in.fsid);
+            continue;
+        }
+        if (in.numblocks > (512 - 0x3c) / (m->is64 ? 12u : 8u))
+            fsck_say(c, 1, "inode %u fsid %u has too many extents", n, in.fsid);
+        fsck_run run = {c, in.fsid, n, in.type, 0};
+        tt_mfs_runs(m, &in, fsck_extent, &run);
+        if (run.total * 512 < bytes)
+            fsck_say(c, 1, "inode %u fsid %u is %llu bytes but only %llu are allocated", n, in.fsid, U64 bytes,
+                     U64(run.total * 512));
+    }
+    for (uint32_t n = 0; n < m->inodes; n++)
+        if (chain[n] == 1) fsck_say(c, 1, "inode %u needs the chained flag", n);
+
+    for (int k = 0; k < c->nz; k++) {
+        fz *f = &c->z[k];
+        if (f->type)
+            for (uint64_t i = 0, s = 0; i <= f->blocks; i++) {
+                int lost = i < f->blocks && f->used[i] && !f->owner[i];
+                if (lost)
+                    s++;
+                else if (s) {
+                    fsck_say(c, 1, "zone %d: %llu sectors at %llu are allocated but belong to no inode", k,
+                             U64(s * f->min), U64(f->first + (i - s) * f->min));
+                    s = 0;
+                }
+            }
+        free(f->used);
+        free(f->owner);
+    }
+    if (c->bad > 200) fsck_say(c, 0, "(%d more not shown)", c->bad - 200);
+    fsck_say(c, 0, "%u of %u inodes used, %d zones, %d problems", usedinodes, m->inodes, c->nz, c->bad);
+    int bad = c->bad;
+    free(chain);
+    free(c);
+    return bad;
+}
+#undef U64

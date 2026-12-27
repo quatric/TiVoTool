@@ -108,3 +108,9 @@ For a drive that MFS Tools grew and the TiVo now wants to divorce or reformat. A
 - `tivotool mfsaddfix <disk>`: Series 5 and later. Moves partitions 15 and 16 into free placeholder slots. With no free slot it refuses unless `--drop-added` is given, which removes them and loses what is stored only there.
 - `tivotool apmfix <disk>`: Series 4. Merges partitions 15 and 16.
 - `tivotool 8tbprep <disk>`: Series 4. Merges 12 and 13 and moves 15 to 13, freeing a slot for an 8 TB upgrade.
+
+### Checking a volume
+
+`tivotool mfsck <disk or backup>` runs the checks of MFS Tools' `mfsck`: checksums, the zone map chain and bitmaps, every inode, and which inode owns each block. It never writes, and exits 1 when it finds a problem.
+
+`tivotool mfsstate <disk> --state clean|ok|fschk|logchk|dbchk` sets the volume state the TiVo reads at boot (a dry run without `--apply`).

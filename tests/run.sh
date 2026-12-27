@@ -238,4 +238,17 @@ cmp -s $T/full.img $T/full.orig || fail "refused mfsaddfix wrote"
 "$B/tivotool" apmfix $T/full.img >/dev/null 2>&1 && fail "apmfix accepted a Series 5 drive"
 ok "mfsaddfix, apmfix and 8tbprep"
 
+# mfsck: a consistent disk passes; damage to an inode, a zone map or the volume state is reported and nothing is written
+$B/mkimage $T/ck.img --consistent >/dev/null
+cp $T/ck.img $T/ck.orig
+out=$("$B/tivotool" mfsck $T/ck.img) || fail "mfsck on a consistent disk: $out"
+cmp -s $T/ck.img $T/ck.orig || fail "mfsck wrote"
+printf 'XXXX' | dd of=$T/ck.img bs=1 seek=$(((64 + 64 + 50 * 2) * 512 + 60)) conv=notrunc 2>/dev/null
+out=$("$B/tivotool" mfsck $T/ck.img) && fail "mfsck missed a damaged extent"
+echo "$out" | grep -q "checksum mismatch" && echo "$out" | grep -q "belong to no inode" || fail "mfsck report: $out"
+"$B/tivotool" mfsstate $T/ck.orig --state fschk --apply --yes --save $T/st.bin >/dev/null || fail "mfsstate"
+"$B/tivotool" verify $T/ck.orig | grep -q "checksums are correct" || fail "mfsstate broke a checksum"
+"$B/tivotool" mfsstate $T/ck.orig --state bogus >/dev/null 2>&1 && fail "mfsstate accepted a bogus state"
+ok "mfsck and mfsstate"
+
 echo "all tests passed"

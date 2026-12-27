@@ -60,6 +60,8 @@ static void usage(void)
         "  divorce <disk> [--apply]          drop the eSATA expander mark from a 64-bit volume header\n"
         "  markclean <disk> [--apply]        have the TiVo clean up recordings with missing video (Series 2+)\n"
         "  capunlock <image> [--apply]       lift the Toshiba SD-H400 capacity lock\n"
+        "  mfsck <disk>                      check MFS zone maps, inodes and block ownership (read only)\n"
+        "  mfsstate <disk> --state <name>    set the volume state the TiVo sees at boot (with --apply)\n"
         "  mfsaddfix <disk> [--apply]       fold partitions added by MFS Tools back in (Series 5+)\n"
         "  apmfix <disk> [--apply]           merge partitions 15 and 16 (Series 4)\n"
         "  8tbprep <disk> [--apply]          free a partition slot for an 8 TB upgrade (Series 4)\n"
@@ -705,9 +707,10 @@ static int save_sector(const char *file, const uint8_t b[512])
 
 static int cmd_fix(const char *cmd, int argc, char **argv)
 {
-    /* bootfix|divorce|markclean <disk> [--apply] [--yes] [--save file] */
+    /* bootfix|divorce|markclean <disk> [--apply] [--yes] [--save file]; mfsstate <disk> --state <name> ... */
     const char *path = NULL, *save = NULL;
     int apply = 0, yes = 0;
+    int op = !strcmp(cmd, "markclean"); /* tt_mfs_header_op: 0 divorce, 1 clean */
     for (int i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--apply"))
             apply = 1;
@@ -715,15 +718,25 @@ static int cmd_fix(const char *cmd, int argc, char **argv)
             yes = 1;
         else if (!strcmp(argv[i], "--save") && i + 1 < argc)
             save = argv[++i];
-        else if (argv[i][0] != '-' && !path)
+        else if (!strcmp(cmd, "mfsstate") && !strcmp(argv[i], "--state") && i + 1 < argc) {
+            static const char *const names[] = {"clean", "ok", "fschk", "logchk", "dbchk"};
+            const char *v = argv[++i];
+            for (int k = 0; k < 5; k++)
+                if (!strcmp(v, names[k])) op = k + 1;
+            if (!op) {
+                fprintf(stderr, "tivotool: --state takes clean, ok, fschk, logchk or dbchk\n");
+                return 2;
+            }
+        } else if (argv[i][0] != '-' && !path)
             path = argv[i];
         else {
             fprintf(stderr, "tivotool: unknown option %s\n", argv[i]);
             return 2;
         }
     }
-    if (!path) {
-        fprintf(stderr, "usage: tivotool %s <disk> [--apply] [--yes] [--save file]\n", cmd);
+    if (!path || (!strcmp(cmd, "mfsstate") && !op)) {
+        fprintf(stderr, "usage: tivotool %s <disk> %s[--apply] [--yes] [--save file]\n", cmd,
+                !strcmp(cmd, "mfsstate") ? "--state clean|ok|fschk|logchk|dbchk " : "");
         return 2;
     }
     if (!save) save = !strcmp(cmd, "bootfix") ? "block0-backup.bin" : "volume-header-backup.bin";
@@ -744,7 +757,7 @@ static int cmd_fix(const char *cmd, int argc, char **argv)
             rc = tt_bootfix_block(b, e, sizeof e);
         }
     } else
-        rc = tt_mfs_header_op(d, strcmp(cmd, "divorce") != 0, 0, before, e, sizeof e);
+        rc = tt_mfs_header_op(d, op, 0, before, e, sizeof e);
     if (rc < 0) {
         fprintf(stderr, "tivotool: %s\n", e);
         tt_disk_close(d);
@@ -763,7 +776,7 @@ static int cmd_fix(const char *cmd, int argc, char **argv)
     if (!strcmp(cmd, "bootfix"))
         rc = tt_write(d->src, 0, b, 512) ? -1 : 0;
     else
-        rc = tt_mfs_header_op(d, strcmp(cmd, "divorce") != 0, 1, before, e, sizeof e);
+        rc = tt_mfs_header_op(d, op, 1, before, e, sizeof e);
     tt_disk_close(d);
     if (rc) {
         fprintf(stderr, "tivotool: writing failed; the old sector is in %s\n", save);
@@ -984,6 +997,30 @@ static int cmd_verify(int argc, char **argv)
     tt_mfs_close(m);
     tt_image_close(im);
     return bad ? 1 : 0;
+}
+
+static void fsck_line(void *ud, const char *s)
+{
+    (void)ud;
+    puts(s);
+}
+
+static int cmd_mfsck(int argc, char **argv)
+{
+    if (argc != 1) {
+        fprintf(stderr, "usage: tivotool mfsck <disk>\n");
+        return 2;
+    }
+    tt_image *im = open_img(argv[0]);
+    if (!im) return 2;
+    char e[256] = "no disk layout to check";
+    tt_disk *d = im->disk ? im->disk : (im->bak ? bakdisk(im->bak) : NULL);
+    tt_mfs *m = d ? tt_mfs_open(d, e, sizeof e) : NULL;
+    int bad = m ? tt_mfs_fsck(m, fsck_line, NULL) : -1;
+    if (bad < 0) fprintf(stderr, "tivotool: %s\n", m ? "this source cannot be checked" : e);
+    if (m) tt_mfs_close(m);
+    tt_image_close(im);
+    return bad < 0 ? 2 : bad != 0;
 }
 
 static int title_cb(const tt_inode *in, void *ud)
@@ -1397,7 +1434,8 @@ int main(int argc, char **argv)
     if (!strcmp(c, "mfscopy")) return cmd_mfscopy(argc, argv);
     if (!strcmp(c, "drives")) return cmd_drives();
     if (!strcmp(c, "qunlock")) return cmd_qunlock(argc, argv);
-    if (!strcmp(c, "bootfix") || !strcmp(c, "divorce") || !strcmp(c, "markclean")) return cmd_fix(c, argc, argv);
+    if (!strcmp(c, "bootfix") || !strcmp(c, "divorce") || !strcmp(c, "markclean") || !strcmp(c, "mfsstate"))
+        return cmd_fix(c, argc, argv);
     if (!strcmp(c, "capunlock")) return cmd_capunlock(argc, argv);
     if (!strcmp(c, "mfsaddfix") || !strcmp(c, "apmfix") || !strcmp(c, "8tbprep")) return cmd_apmfix(c, argc, argv);
     if (!strcmp(c, "dumpobj")) return cmd_dumpobj(argc, argv);
@@ -1406,6 +1444,7 @@ int main(int argc, char **argv)
 #endif
     if (!strcmp(c, "osver")) return cmd_osver(argc, argv);
     if (!strcmp(c, "serve")) return cmd_serve(argc, argv);
+    if (!strcmp(c, "mfsck")) return cmd_mfsck(argc, argv);
     if (!strcmp(c, "verify")) return cmd_verify(argc, argv);
     if (!strcmp(c, "tivo")) return cmd_tivo(argc, argv);
     if (!strcmp(c, "titles")) return cmd_titles(argc, argv);

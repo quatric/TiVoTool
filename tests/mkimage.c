@@ -190,6 +190,50 @@ int main(int argc, char **argv)
     o = adddir(d, o, 4, 2, "stream4");
     inline_dir(3, d, o, 0);
 
+    /* --consistent: fill in what mfsck looks at, which the other tests do without */
+    if (argc > 2 && !strcmp(argv[2], "--consistent")) {
+        for (uint32_t n = 0; n < 128; n++) {
+            uint8_t *e = vol(64 + n * 2);
+            if (!e[47]) { /* free slot: number and signature only */
+                p32(e + 16, n);
+                p32(e + 44, 0x91231ebc);
+            } else {
+                e[41] = e[40] == 2 ? 1 : 2;
+                if (e[40] == 2) memcpy(e + 20, e + 28, 4);
+                if (e[3] == 2) p32(e + 64, 4);              /* fsid 2: a whole allocation block */
+                if (e[3] == 4) p32(e + 60, APP_SEC + 96);   /* fsid 4: aligned to the media block size */
+            }
+            p32(e + 48, icrc(e));
+        }
+        for (int i = 0; i < 3; i++) {
+            uint8_t *t = vol(z[i].at);
+            uint32_t min = i == 2 ? 16 : i ? 4 : 2, blocks = z[i].size / min, nfree = 0;
+            p32(t + 48, z[i].first + z[i].size - 1);
+            p32(t + 56, min);
+            if (z[i].next) {
+                p32(t + 24, z[i + 1].size);
+                p32(t + 28, i ? 16 : 4);
+            }
+            if (i) { /* one bitmap level: a set bit is a free block */
+                uint32_t nints = (blocks + 31) / 32;
+                uint8_t *map = t + 72 + 4;
+                p32(t + 68, 1);
+                p32(map, blocks);
+                p32(map + 12, nints);
+                for (uint32_t b = 0; b < blocks; b++) {
+                    uint32_t at = z[i].first + b * min;
+                    if (at == 600 || (at >= APP_SEC + 96 && at < APP_SEC + 176)) continue;
+                    map[16 + b / 8] |= 0x80 >> (b % 8);
+                    nfree++;
+                }
+                p32(map + 4, nfree);
+            }
+            p32(t + 60, nfree * min);
+            set_crc(t, 512, 40);
+            memcpy(vol(z[i].bak), t, 512);
+        }
+    }
+
     /* optional: byte-swap the whole disk like a Series 1 dd conv=swab dump */
     if (swab)
         for (size_t i = 0; i < (size_t)TOTAL * 512; i += 2) {

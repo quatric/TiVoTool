@@ -343,6 +343,8 @@ int tt_sfx_enabled(void);
 void tt_sfx(int id);
 
 /* repairs: boot block, eSATA divorce, cleanup mark, SD-H400 capacity lock */
+/* lists problems through out(); returns how many, -1 when this source cannot be checked */
+int tt_mfs_fsck(tt_mfs *m, void (*out)(void *, const char *), void *ud);
 enum { TT_FIX_MFSADD, TT_FIX_APM, TT_FIX_8TB };
 /* 0 done (or possible, without apply), 1 nothing to do, -1 refused or failed */
 int tt_apm_repair(tt_disk *d, int op, int drop, int apply, const char *save, char *msg, size_t n);
