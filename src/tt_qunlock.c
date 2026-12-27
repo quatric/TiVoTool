@@ -44,7 +44,8 @@ void tt_qunlock_identify_parse(const uint8_t id[512], char model[41], uint32_t *
         model[n++] = (char)id[i + 1];
         model[n++] = (char)id[i];
     }
-    while (n > 0 && (model[n - 1] == ' ' || !model[n - 1])) n--;
+    while (n > 0 && (model[n - 1] == ' ' || !model[n - 1]))
+        n--;
     model[n] = 0;
     for (int i = 0; i < n; i++)
         if (!isprint((unsigned char)model[i])) model[i] = '?';
@@ -56,7 +57,8 @@ int tt_qunlock_is_quantum(const char *model)
     for (; *model; model++) {
         const char *w = "QUANTUM";
         int i = 0;
-        while (w[i] && toupper((unsigned char)model[i]) == w[i]) i++;
+        while (w[i] && toupper((unsigned char)model[i]) == w[i])
+            i++;
         if (!w[i]) return 1;
     }
     return 0;

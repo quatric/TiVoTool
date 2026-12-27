@@ -566,7 +566,8 @@ static int cmd_mfscopy(int argc, char **argv)
     char *pass[16];
     int np = 0, expand = 0, super = 0, yes = 0;
     if (argc < 2) {
-        fprintf(stderr, "usage: tivotool mfscopy <source> <dest> [--expand] [--supersize] [--yes] [--swab|--no-swab]\n");
+        fprintf(stderr,
+                "usage: tivotool mfscopy <source> <dest> [--expand] [--supersize] [--yes] [--swab|--no-swab]\n");
         return 2;
     }
     if (!strcmp(argv[0], argv[1])) {
