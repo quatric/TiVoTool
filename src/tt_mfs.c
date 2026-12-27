@@ -1034,16 +1034,20 @@ static int dump_cb(void *ud, uint32_t fsid, unsigned type, uint32_t id, const ui
         if (vt == 1) {
             for (size_t i = 0; i < vl && v[i];) {
                 size_t k = 0;
-                while (i + k < vl && v[i + k]) k++;
+                while (i + k < vl && v[i + k])
+                    k++;
                 dump_put(c, " \"");
-                for (size_t j = 0; j < k; j++) dump_put(c, "%c", v[i + j] >= 32 && v[i + j] < 127 ? v[i + j] : '?');
+                for (size_t j = 0; j < k; j++)
+                    dump_put(c, "%c", v[i + j] >= 32 && v[i + j] < 127 ? v[i + j] : '?');
                 dump_put(c, "\"");
                 i += k + 1;
             }
         } else if (vt == 2) {
-            for (size_t i = 0; i + 8 <= vl; i += 8) dump_put(c, " %u/%u", g32(v + i, c->le), g32(v + i + 4, c->le));
+            for (size_t i = 0; i + 8 <= vl; i += 8)
+                dump_put(c, " %u/%u", g32(v + i, c->le), g32(v + i + 4, c->le));
         } else {
-            for (size_t i = 0; i + 4 <= vl; i += 4) dump_put(c, " %d", (int)g32(v + i, c->le));
+            for (size_t i = 0; i + 4 <= vl; i += 4)
+                dump_put(c, " %d", (int)g32(v + i, c->le));
         }
         dump_put(c, "\n");
         a += (l + 3) & ~3u;
@@ -2007,7 +2011,8 @@ int tt_bootfix_block(uint8_t b[512], char *msg, size_t n)
         return 1;
     }
     int at = 4;
-    while (at < 64 && memcmp(b + at, "sda", 3)) at++;
+    while (at < 64 && memcmp(b + at, "sda", 3))
+        at++;
     if (at >= 64) {
         snprintf(msg, n, "no root partition found in the boot parameters");
         return -1;
@@ -2129,7 +2134,8 @@ int tt_mfs_caplock_patch(uint8_t *b, size_t len, int le, uint32_t clips, uint32_
     caplock_ctx c = {b, le, clips, user, 0, 0, 0, 0};
     db_walk(b, len, 0, le, caplock_cb, &c);
     if (c.nclips != 1 || c.nuser != 1) {
-        snprintf(msg, n, "the disk configuration has no matching clips and user partitions; this disk has no such lock");
+        snprintf(msg, n,
+                 "the disk configuration has no matching clips and user partitions; this disk has no such lock");
         return -1;
     }
     old[0] = c.oldclips;
