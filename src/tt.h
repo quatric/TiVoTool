@@ -342,4 +342,14 @@ void tt_sfx_enable(int on);
 int tt_sfx_enabled(void);
 void tt_sfx(int id);
 
+/* qunlock: the ATA task file the DOS qunlock.exe writes, sent to a Quantum drive */
+typedef struct {
+    uint8_t features, count, lbal, lbam, lbah, device, command;
+} tt_ata_tf;
+void tt_qunlock_taskfile(tt_ata_tf *tf);
+void tt_qunlock_identify_parse(const uint8_t id[512], char model[41], uint32_t *sectors);
+int tt_qunlock_is_quantum(const char *model);
+int tt_qunlock_identify(const char *drive, char model[41], uint32_t *sectors, char *err, size_t el);
+int tt_qunlock_send(const char *drive, char *err, size_t el);
+
 #endif

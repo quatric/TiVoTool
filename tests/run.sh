@@ -196,4 +196,10 @@ if [ -n "$TT_REAL_OSVER" ]; then
     $TT osver "$f" 2>&1 | grep -q "^$v  \[active\]  MFS /SwSystem" || fail "osver of real image did not give $v"
     ok "osver of a real image gives $v"
 fi
+# qunlock: the task file must match the DOS qunlock.exe; nothing is sent in a dry run, and only drives are accepted
+out=$("$B/tivotool" qunlock /dev/null --dry-run) || fail "qunlock dry run"
+echo "$out" | grep -q "command f0 count 81 lba b5 0e 9c device a0" || fail "qunlock task file: $out"
+"$B/tivotool" qunlock $T/plain.img --yes >/dev/null 2>&1 && fail "qunlock accepted an image file"
+ok "qunlock registers and drive-only guard"
+
 echo "all tests passed"

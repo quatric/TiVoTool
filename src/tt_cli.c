@@ -55,6 +55,7 @@ static void usage(void)
         "  ls <image> [path]                 list files (paths start with /MFS or /<n>-<partition>)\n"
         "  put <image> <mfs path> <file> [--new]   replace an MFS file's contents (--new: create a small file, up to 452 bytes, experimental) (img, fixed vhd in place; tbk/bak are restored once to <name>-edited.img, edit that from then on; --out writes a backup); --yes skips the warning\n"
         "  cat <image> <path>                write a file to stdout\n"
+        "  qunlock <drive> [--yes] [--force] [--dry-run]   unlock a capacity-locked Quantum drive (Linux, Windows)\n"
         "  drives                            list plugged-in drives (ls, get and put work on them; needs root/admin)\n"
         "  get <image> <path> [out]          copy a file or folder out of the image\n"
         "  backup <disk> <out> [-f raw|vhd|tbk|tbk3|live] [--swab|--no-swab] [--truncate]   (--truncate: raw only, stop after the last used data)\n"
@@ -603,6 +604,68 @@ static int cmd_mfscopy(int argc, char **argv)
     return 0;
 }
 
+static int cmd_qunlock(int argc, char **argv)
+{
+    /* qunlock <drive> [--yes] [--force] [--dry-run] */
+    const char *drive = NULL;
+    int yes = 0, force = 0, dry = 0;
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--yes"))
+            yes = 1;
+        else if (!strcmp(argv[i], "--force"))
+            force = 1;
+        else if (!strcmp(argv[i], "--dry-run"))
+            dry = 1;
+        else if (argv[i][0] != '-' && !drive)
+            drive = argv[i];
+        else {
+            fprintf(stderr, "tivotool: unknown option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!drive) {
+        fprintf(stderr, "usage: tivotool qunlock <drive> [--yes] [--force] [--dry-run]\n");
+        return 2;
+    }
+    if (dry) {
+        tt_ata_tf t;
+        tt_qunlock_taskfile(&t);
+        printf("would send to %s: command %02x count %02x lba %02x %02x %02x device %02x (nothing sent)\n", drive,
+               t.command, t.count, t.lbal, t.lbam, t.lbah, t.device);
+        return 0;
+    }
+    if (!tt_is_drive_path(drive)) {
+        fprintf(stderr, "tivotool: %s is not a drive; qunlock only works on a real drive\n", drive);
+        return 2;
+    }
+    char e[256] = "", model[41] = "";
+    uint32_t sectors = 0;
+    if (tt_qunlock_identify(drive, model, &sectors, e, sizeof e)) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
+    printf("%s: %s, %u sectors (%.1f GB)\n", drive, model, sectors, sectors * 512.0 / 1e9);
+    if (!tt_qunlock_is_quantum(model) && !force) {
+        fprintf(stderr, "tivotool: not a Quantum drive; the command is vendor specific, so nothing was sent "
+                        "(--force to send it anyway)\n");
+        return 1;
+    }
+    if (!yes) {
+        fprintf(stderr, "send the Quantum unlock command to this drive? [y/N] ");
+        char a[16] = "";
+        if (!fgets(a, sizeof a, stdin) || (a[0] != 'y' && a[0] != 'Y')) {
+            fprintf(stderr, "tivotool: not sent\n");
+            return 1;
+        }
+    }
+    if (tt_qunlock_send(drive, e, sizeof e)) {
+        fprintf(stderr, "tivotool: %s\n", e);
+        return 1;
+    }
+    printf("unlock command sent; power the drive off and on, then check its capacity\n");
+    return 0;
+}
+
 static int cmd_drives(void)
 {
     tt_drive d[32];
@@ -1062,6 +1125,7 @@ int main(int argc, char **argv)
     if (!strcmp(c, "mfssupersize")) return cmd_mfssupersize(argc, argv);
     if (!strcmp(c, "mfscopy")) return cmd_mfscopy(argc, argv);
     if (!strcmp(c, "drives")) return cmd_drives();
+    if (!strcmp(c, "qunlock")) return cmd_qunlock(argc, argv);
 #ifndef _WIN32
     if (!strcmp(c, "openfd") && argc == 1) return tt_fd_pass(argv[0]); /* for the GUI, through pkexec */
 #endif
