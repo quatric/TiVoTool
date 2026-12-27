@@ -180,8 +180,10 @@ int tt_zone_build(uint8_t *buf, int zsectors, int is64, int le, uint64_t sector,
                   const uint8_t *used, uint64_t nsec, uint64_t nbak, uint32_t nlen, uint64_t nsize, uint32_t nmin);
 int tt_mfs_verify(tt_mfs *m, char *msg, size_t n); /* >0: bad checksums, <0: unsupported */
 int tt_mfs_add_pair(tt_disk *d, int app_num, int media_num, unsigned minalloc, int dry, char *err, size_t el);
-/* mfssupersize: patched copy of the active disk configuration record (caller frees *out); returns MaxDiskSize count or <0 */
-int tt_mfs_supersize_plan(tt_mfs *m, uint32_t value, uint8_t **out, size_t *outlen, uint32_t *oldv, char *msg, size_t n);
+/* mfssupersize: patched copy of the active disk configuration record (caller frees *out); returns MaxDiskSize count or
+ * <0 */
+int tt_mfs_supersize_plan(tt_mfs *m, uint32_t value, uint8_t **out, size_t *outlen, uint32_t *oldv, char *msg,
+                          size_t n);
 
 /* ---------------------------------------------------------------- ext2/3/4 */
 tt_fs *tt_ext_open(tt_disk *d, const tt_part *p, char *err, size_t el);

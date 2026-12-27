@@ -473,8 +473,8 @@ static int cmd_put(int argc, char **argv)
 static int cmd_mfssupersize(int argc, char **argv)
 {
     /* mfssupersize <image|vhd|tbk|bak> [--size N] [--apply] [--yes] [--out new-backup]
-     * Sets the disk configuration's MaxDiskSize (default 2147483647, the largest value) so the TiVo can use the whole drive.
-     * Dry run unless --apply. */
+     * Sets the disk configuration's MaxDiskSize (default 2147483647, the largest value) so the TiVo can use the whole
+     * drive. Dry run unless --apply. */
     const char *path = NULL, *out = NULL;
     uint32_t size = 0x7fffffffu;
     int apply = 0, yes = 0;
@@ -491,7 +491,8 @@ static int cmd_mfssupersize(int argc, char **argv)
             path = argv[i];
     }
     if (!path) {
-        fprintf(stderr, "usage: tivotool mfssupersize <image|vhd|tbk|bak> [--size N] [--apply] [--yes] [--out new-backup]\n");
+        fprintf(stderr,
+                "usage: tivotool mfssupersize <image|vhd|tbk|bak> [--size N] [--apply] [--yes] [--out new-backup]\n");
         return 2;
     }
     char e[300] = "";
@@ -550,7 +551,8 @@ static int cmd_mfssupersize(int argc, char **argv)
     }
     printf("MaxDiskSize set to %u in %s\n", size, done);
     if (tt_last_undo()[0])
-        printf("old contents saved; to undo: tivotool put %s %s \"%s\"\n", path, "/MFS/Config/DiskConfigurations/Active", tt_last_undo());
+        printf("old contents saved; to undo: tivotool put %s %s \"%s\"\n", path,
+               "/MFS/Config/DiskConfigurations/Active", tt_last_undo());
     return 0;
 }
 

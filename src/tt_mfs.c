@@ -1868,9 +1868,10 @@ int tt_mfs_zone_selftest(tt_mfs *m, char *msg, size_t n)
 /* ------------------------------------------------------------ mfssupersize
  * The active disk configuration record (/Config/DiskConfigurations/Active) holds DiskConfiguration objects (schema
  * type 112) whose MaxDiskSize attribute (id 20, int) limits how far the TiVo will let the media region grow. Setting it
- * to the maximum lets the TiVo use the whole drive. The record is patched in place (same size), so nothing else moves. */
-#define MFS_DISKCONF_PATH "/Config/DiskConfigurations/Active"
-#define MFS_DISKCONF_TYPE 112
+ * to the maximum lets the TiVo use the whole drive. The record is patched in place (same size), so nothing else moves.
+ */
+#define MFS_DISKCONF_PATH    "/Config/DiskConfigurations/Active"
+#define MFS_DISKCONF_TYPE    112
 #define MFS_MAXDISKSIZE_ATTR 20
 
 typedef struct {
