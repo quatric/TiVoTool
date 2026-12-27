@@ -217,6 +217,19 @@ grep -q "9 */var *Ext2 .* 262144 " $T/parts.txt || fail "var after round trip"
 $TT cat $T/trip.img /MFS/Recording/stream4 | cmp - $T/layout.bin || fail "stream after round trip"
 ok "restore with resized swap and /var"
 
+# a v3 backup keeps only the inodes in use: restoring must sign the free slots again, in both sectors
+$B/mkimage $T/v3src.img --v3
+rm -f $T/v3rt.tbk $T/v3rt.img
+$TT mfsck $T/v3src.img >$T/v3.log 2>&1 || { cat $T/v3.log; fail "v3 layout source"; }
+$TT backup $T/v3src.img $T/v3rt.tbk -f tbk3 >/dev/null 2>&1 || fail "tbk3 backup"
+$TT restore $T/v3rt.tbk $T/v3rt.img >/dev/null 2>&1 || fail "tbk3 restore"
+$TT mfsck $T/v3rt.img >$T/v3.log 2>&1 || { cat $T/v3.log; fail "volume check after tbk3"; }
+for f in /MFS/hello.txt /MFS/tiny.txt /MFS/Recording/stream4; do
+    $TT cat $T/v3src.img $f > $T/v3a.bin && [ -s $T/v3a.bin ] || fail "v3 source $f"
+    $TT cat $T/v3rt.img $f | cmp - $T/v3a.bin || fail "$f after tbk3"
+done
+ok "tbk3 round trip passes mfsck"
+
 # optional: real backups. TT_REAL_LIVE=/path/to/a.tbk checks restore(original) == restore(live backup written by us)
 if [ -n "$TT_REAL_LIVE" ]; then
     $TT restore "$TT_REAL_LIVE" $T/rl_a.img >/dev/null 2>&1 || fail "restore of real backup"

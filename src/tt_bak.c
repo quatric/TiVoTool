@@ -971,6 +971,20 @@ static void v3_fail(tt_bak *b, const char *msg, char *err, size_t el)
     if (err) snprintf(err, el, "%s", msg);
 }
 
+#define BLANKS 2048
+
+/* sectors [vsec, vsec + n) of the volume set all hold the blank inode */
+static void add_blanks(vdisk *v, const uint64_t *voff, const uint64_t *dstart, int nm, uint64_t vsec, uint64_t n,
+                       const uint8_t *blank)
+{
+    while (n) {
+        uint64_t take = n < BLANKS ? n : BLANKS;
+        vd_add_vol(v, voff, dstart, nm, vsec, take, NULL, 0, blank);
+        vsec += take;
+        n -= take;
+    }
+}
+
 static tt_disk *build_v3_disk(tt_bak *b, char *err, size_t el)
 {
     struct v3info *vi = b->v3;
@@ -1139,7 +1153,7 @@ static tt_disk *build_v3_disk(tt_bak *b, char *err, size_t el)
      * streams and application space for everything else, filling each zone from its start. */
     uint8_t *occ = calloc((size_t)totslots, 1), *chained = calloc((size_t)totslots, 1);
     uint32_t *slotof = malloc((size_t)(b->nidx ? b->nidx : 1) * sizeof *slotof);
-    uint8_t *recs = malloc((size_t)(b->nidx ? b->nidx : 1) * 512);
+    uint8_t *recs = malloc(((size_t)b->nidx + BLANKS) * 512); /* the records, then a run of blank inodes */
     if (!occ || !chained || !slotof || !recs || !totslots || (totslots & (totslots - 1))) {
         free(occ);
         free(chained);
@@ -1171,14 +1185,7 @@ static tt_disk *build_v3_disk(tt_bak *b, char *err, size_t el)
         if (tt_read(b->L, rpos, raw, 512)) memset(raw, 0, 512);
         tt_inode in;
         tt_inode_parse(raw, lsb, is64, &in);
-        uint64_t slot = slotof[i], sl = slot * 2, vsec = 0;
-        for (int k = 0; k < ninz; k++) {
-            if (sl < inode_size[k]) {
-                vsec = inode_first[k] + sl;
-                break;
-            }
-            sl -= inode_size[k];
-        }
+        uint64_t slot = slotof[i];
         uint32_t fl = in.flags | (chained[slot] ? 0x80000000u : 0);
         wr32(raw + 16, (uint32_t)slot, lsb);
         if (!(in.flags & (INODE_DATA | INODE_DATA2))) {
@@ -1236,7 +1243,44 @@ static tt_disk *build_v3_disk(tt_bak *b, char *err, size_t el)
         wr32(raw + 52, fl, lsb);
         wr32(raw + 48, 0xdeadf00du, lsb);
         wr32(raw + 48, inode_crc(raw, lsb), lsb);
-        vd_add_vol(v, voff, dstart, nm, vsec, 1, NULL, 0, raw);
+    }
+
+    /* Both sectors of every slot hold an inode. A free one is blank but signed and checksummed, as MFS Tools leaves
+     * it; the TiVo takes a zeroed slot for damage. */
+    {
+        uint8_t *blank = recs + (size_t)b->nidx * 512;
+        memset(blank, 0, 512);
+        blank[42] = 0xaa;
+        wr32(blank + 44, is64 ? 0xD1231EBCu : 0x91231EBCu, lsb);
+        wr32(blank + 48, 0xdeadf00du, lsb);
+        wr32(blank + 48, inode_crc(blank, lsb), lsb);
+        for (int i = 1; i < BLANKS; i++)
+            memcpy(blank + (size_t)i * 512, blank, 512);
+        uint32_t *recof = calloc((size_t)totslots, sizeof *recof); /* slot -> record + 1 */
+        if (!recof) {
+            free(occ);
+            free(chained);
+            free(slotof);
+            v3_fail(b, "out of memory", err, el);
+            goto fail;
+        }
+        for (uint32_t i = 0; i < b->nidx; i++)
+            recof[slotof[i]] = i + 1;
+        uint64_t slot = 0;
+        for (int k = 0; k < ninz; k++) {
+            uint64_t free_from = 0;
+            for (uint64_t sl = 0; sl + 1 < inode_size[k]; sl += 2, slot++) {
+                uint32_t r = slot < totslots ? recof[slot] : 0;
+                if (!r) continue;
+                add_blanks(v, voff, dstart, nm, inode_first[k] + free_from, sl - free_from, blank);
+                for (int copy = 0; copy < 2; copy++)
+                    vd_add_vol(v, voff, dstart, nm, inode_first[k] + sl + copy, 1, NULL, 0,
+                               recs + (size_t)(r - 1) * 512);
+                free_from = sl + 2;
+            }
+            add_blanks(v, voff, dstart, nm, inode_first[k] + free_from, inode_size[k] - free_from, blank);
+        }
+        free(recof);
     }
     free(occ);
     free(chained);

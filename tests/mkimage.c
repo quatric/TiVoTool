@@ -29,6 +29,8 @@ static uint8_t *vol(uint32_t sec)
                          : disk + (MEDIA_START + (size_t)(sec - APP_SEC)) * 512;
 }
 
+/* --v3: zone positions as MFS Tools lays them out, which a v3 restore requires */
+static uint32_t ifirst = 64;
 static void apm(int i, int n, uint32_t start, uint32_t cnt, const char *name, const char *type)
 {
     uint8_t *e = disk + (1 + (size_t)i) * 512;
@@ -73,14 +75,14 @@ static void set_crc(uint8_t *d, size_t size, size_t off)
 }
 static void inode_crc(uint32_t fsid)
 {
-    uint8_t *e = vol(64 + ((fsid * 0x106d9) & 127) * 2);
+    uint8_t *e = vol(ifirst + ((fsid * 0x106d9) & 127) * 2);
     p32(e + 48, icrc(e));
 }
 static void inode(uint32_t fsid, int type, uint32_t size, uint32_t flags, uint32_t nb, const uint32_t *runs,
                   uint32_t bs, uint32_t bu, int chained)
 {
     uint32_t n = (fsid * 0x106d9) & 127;
-    uint8_t *e = vol(64 + n * 2);
+    uint8_t *e = vol(ifirst + n * 2);
     memset(e, 0, 512);
     p32(e, fsid);
     p32(e + 4, 1);
@@ -121,7 +123,7 @@ static void inline_dir(uint32_t fsid, uint8_t *d, int len, int chained)
     p16(d + 2, 0);
     inode(fsid, 4, len, 0x40000000u, 0, NULL, 0, 0, chained);
     uint32_t n = (fsid * 0x106d9) & 127;
-    memcpy(vol(64 + n * 2) + 0x3c, d, len);
+    memcpy(vol(ifirst + n * 2) + 0x3c, d, len);
     inode_crc(fsid);
 }
 
@@ -130,6 +132,9 @@ int main(int argc, char **argv)
     int swab = argc > 2 && !strcmp(argv[2], "--swab");
     disk = calloc(TOTAL, 512);
     p16(disk, 0x1492);
+    int v3 = argc > 2 && !strcmp(argv[2], "--v3");
+    if (v3) ifirst = 3;
+    uint32_t zlen = v3 ? 2 : 1, fsec = v3 ? 599 : 600; /* sectors per zone map; the file's sector, block aligned */
     apm(0, 3, 1, 3, "Apple", "Apple_partition_map");
     apm(1, 3, APP_START, APP_SEC, "MFS application region", "MFS");
     apm(2, 3, MEDIA_START, MEDIA_SEC, "MFS media region", "MFS");
@@ -141,9 +146,9 @@ int main(int argc, char **argv)
     p32(h + 0x10, 1);
     strcpy((char *)h + 0x24, "/dev/hda2 /dev/hda3");
     p32(h + 0xa4, APP_SEC + MEDIA_SEC);
-    p32(h + 0xc4, 16);
-    p32(h + 0xc8, 32);
-    p32(h + 0xcc, 1);
+    p32(h + 0xc4, v3 ? 1 : 16);
+    p32(h + 0xc8, v3 ? APP_SEC - 3 : 32);
+    p32(h + 0xcc, zlen);
     set_crc(h, 232, 8);
     /* zone map tables: inode(16) -> app(17) -> media(18) */
     struct {
@@ -151,33 +156,39 @@ int main(int argc, char **argv)
         uint32_t first, size;
         uint32_t at, bak, next, nextbak;
     } z[3] = {{0, 64, 256, 16, 32, 17, 33}, {1, 512, 1024, 17, 33, 18, 34}, {2, APP_SEC, MEDIA_SEC, 18, 34, 0, 0}};
+    if (v3) { /* inode map, inode zone, media map, application map, application zone; copies at the end */
+        uint32_t end = APP_SEC - 1;
+        z[0] = (__typeof__(z[0])){0, 3, 256, 1, end - 2, 261, end - 6};
+        z[1] = (__typeof__(z[0])){1, 263, 1024, 261, end - 6, 259, end - 4};
+        z[2] = (__typeof__(z[0])){2, APP_SEC, MEDIA_SEC, 259, end - 4, 0, 0};
+    }
     for (int i = 0; i < 3; i++) {
         uint8_t *t = vol(z[i].at);
         p32(t, z[i].at);
         p32(t + 4, z[i].bak);
-        p32(t + 8, 1);
+        p32(t + 8, zlen);
         p32(t + 12, z[i].next);
         p32(t + 16, z[i].next ? z[i].nextbak : 0);
-        p32(t + 20, z[i].next ? 1 : 0);
+        p32(t + 20, z[i].next ? zlen : 0);
         p32(t + 32, z[i].type);
         p32(t + 44, z[i].first);
         p32(t + 52, z[i].size);
         p32(t + 60, z[i].size / 2);
-        set_crc(t, 512, 40);
-        memcpy(vol(z[i].bak), t, 512);
+        set_crc(t, zlen * 512, 40);
+        memcpy(vol(z[i].bak), t, zlen * 512);
     }
     /* file fsid 2 data */
-    memcpy(vol(600), "hello from tivotool\n", 20);
+    memcpy(vol(fsec), "hello from tivotool\n", 20);
     /* stream fsid 4: 40960 bytes in the media zone */
     uint8_t *m = vol(APP_SEC + 100);
     for (int i = 0; i < 80 * 512; i++)
         m[i] = (uint8_t)(i % 251);
-    uint32_t frun[2] = {600, 1}, srun[2] = {APP_SEC + 100, 80};
+    uint32_t frun[2] = {fsec, 1}, srun[2] = {APP_SEC + 100, 80};
     inode(2, 1, 20, 0, 1, frun, 0, 0, 0);
     inode(4, 2, 10, 0, 1, srun, 4096, 10, 0);
     /* a small file stored inside its inode (what tt_mfs_create models new files on) */
     inode(5, 1, 4, 0x40000000u, 0, NULL, 0, 0, 0);
-    memcpy(vol(64 + ((5 * 0x106d9) & 127) * 2) + 0x3c, "tiny", 4);
+    memcpy(vol(ifirst + ((5 * 0x106d9) & 127) * 2) + 0x3c, "tiny", 4);
     inode_crc(5);
     uint8_t d[512] = {0};
     int o = 4;
@@ -192,9 +203,9 @@ int main(int argc, char **argv)
 
     /* --consistent: fill in what mfsck looks at, which the other tests do without */
     int layout = argc > 2 && !strcmp(argv[2], "--layout");
-    if (layout || (argc > 2 && (!strcmp(argv[2], "--consistent") || !strcmp(argv[2], "--bare")))) {
+    if (layout || v3 || (argc > 2 && (!strcmp(argv[2], "--consistent") || !strcmp(argv[2], "--bare")))) {
         for (uint32_t n = 0; n < 128; n++) {
-            uint8_t *e = vol(64 + n * 2);
+            uint8_t *e = vol(ifirst + n * 2);
             if (!e[47]) { /* free slot: number and signature only */
                 p32(e + 16, n);
                 p32(e + 44, 0x91231ebc);
@@ -223,15 +234,15 @@ int main(int argc, char **argv)
                 p32(map + 12, nints);
                 for (uint32_t b = 0; b < blocks; b++) {
                     uint32_t at = z[i].first + b * min;
-                    if (at == 600 || (at >= APP_SEC + 96 && at < APP_SEC + 176)) continue;
+                    if (at == fsec || (at >= APP_SEC + 96 && at < APP_SEC + 176)) continue;
                     map[16 + b / 8] |= 0x80 >> (b % 8);
                     nfree++;
                 }
                 p32(map + 4, nfree);
             }
             p32(t + 60, nfree * min);
-            set_crc(t, 512, 40);
-            memcpy(vol(z[i].bak), t, 512);
+            set_crc(t, zlen * 512, 40);
+            memcpy(vol(z[i].bak), t, zlen * 512);
         }
     }
 
