@@ -374,7 +374,10 @@ static int open_v1(tt_bak *b, const uint8_t *h, char *err, size_t el)
                 if (tp[i].num == n) *e = tp[i];
         }
         tt_apm_build(pad, maxn, (b->flags & BF_PARTLSB) != 0, apm);
-        free(pad);
+        /* list what the map holds, empty entries included, as a parsed disk would */
+        free(tp);
+        tp = pad;
+        k = maxn;
     }
     v->own_mem[v->nmem++] = apm;
     vd_add(v, 512, (uint64_t)mapsec * 512, NULL, 0, apm);

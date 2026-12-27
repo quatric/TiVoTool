@@ -36,6 +36,32 @@ static void add(view *v, uint64_t at, uint64_t len, uint64_t from, int zero)
     if (len) v->s[v->ns++] = (seg){at, len, from, zero};
 }
 
+/* entry n holds a place with nothing in it, as an MFS Tools backup leaves swap (8) and /var (9) */
+static int empty_entry(const tt_disk *d, int n)
+{
+    return d->nparts > 9 && !d->parts[n - 1].sectors && !strcmp(d->parts[n - 1].type, "Apple_Free");
+}
+
+static int find_swap(const tt_disk *d)
+{
+    for (int i = 0; i < d->nparts; i++)
+        if (d->parts[i].sectors && !strcmp(tt_part_kind(&d->parts[i]), "swap")) return i;
+    return -1;
+}
+
+static int find_var(const tt_disk *d)
+{
+    for (int i = 0; i < d->nparts; i++)
+        if (d->parts[i].sectors && (!strcmp(d->parts[i].name, "/var") || !strcmp(d->parts[i].name, "var"))) return i;
+    return -1;
+}
+
+void tt_disk_default_sizes(const tt_disk *d, uint64_t *swap_mib, uint64_t *var_mib)
+{
+    if (!*swap_mib && find_swap(d) < 0 && empty_entry(d, 8)) *swap_mib = 128;
+    if (!*var_mib && find_var(d) < 0 && empty_entry(d, 9)) *var_mib = 128;
+}
+
 static int view_rd(tt_src *s, uint64_t off, void *buf, size_t n)
 {
     view *v = s->p;
@@ -124,15 +150,13 @@ tt_disk *tt_disk_resized(tt_disk *d, uint64_t swap_mib, uint64_t var_mib, char *
         snprintf(err, el, "unexpected partition map (%d entries)", d->nparts);
         return NULL;
     }
-    int order[MAXP], swap = -1, var = -1, sqlite = 0;
+    int order[MAXP], swap = find_swap(d), var = find_var(d), sqlite = 0;
     for (int i = 0; i < d->nparts; i++) {
         const tt_part *p = &d->parts[i];
         if (p->num != i + 1) {
             snprintf(err, el, "unexpected partition numbering");
             return NULL;
         }
-        if (!strcmp(tt_part_kind(p), "swap")) swap = i;
-        if (!strcmp(p->name, "/var") || !strcmp(p->name, "var")) var = i;
         if (strstr(p->name, "SQLite")) sqlite = 1;
         int j = i; /* by start, an empty entry ahead of the partition that shares it */
         for (; j > 0; j--) {
@@ -142,9 +166,7 @@ tt_disk *tt_disk_resized(tt_disk *d, uint64_t swap_mib, uint64_t var_mib, char *
         }
         order[j] = i;
     }
-    int empty8 = d->nparts > 9 && !d->parts[7].sectors && !strcmp(d->parts[7].type, "Apple_Free");
-    int empty9 = d->nparts > 9 && !d->parts[8].sectors && !strcmp(d->parts[8].type, "Apple_Free");
-    int new_swap = swap_mib && swap < 0 && empty8, new_var = var_mib && var < 0 && empty9;
+    int new_swap = swap_mib && swap < 0 && empty_entry(d, 8), new_var = var_mib && var < 0 && empty_entry(d, 9);
     if (new_swap) swap = 7;
     if (new_var) var = 8;
     if ((swap_mib && swap < 0) || (var_mib && var < 0)) {

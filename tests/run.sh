@@ -194,6 +194,27 @@ grep -q "8 *Linux swap *Swap .* 16384 " $T/parts.txt || fail "created swap"
 grep -q "9 */var *Ext2 .* 16384 " $T/parts.txt || fail "created var"
 $TT mfsck $T/made.img >/dev/null 2>&1 || fail "volume check after creating"
 $TT cat $T/made.img /MFS/Recording/stream4 | cmp - $T/layout.bin || fail "stream after creating"
+# without sizes, a restore still makes the missing ones at 128 MiB; a backup of the same source does not
+rm -f $T/def.img $T/def.tbk
+$TT restore $T/bare.img $T/def.img >/dev/null 2>&1 || fail "default restore"
+$TT info $T/def.img > $T/parts.txt || fail "default partition list"
+grep -q "8 *Linux swap *Swap .* 262144 " $T/parts.txt || fail "default swap"
+grep -q "9 */var *Ext2 .* 262144 " $T/parts.txt || fail "default var"
+$TT mfsck $T/def.img >/dev/null 2>&1 || fail "volume check after defaults"
+$TT backup $T/bare.img $T/def.tbk >/dev/null 2>&1 || fail "backup of bare image"
+[ "$($TT info $T/def.tbk | grep -c "Linux swap")" = 0 ] || fail "backup made a swap partition"
+rm -f $T/one.img
+$TT restore $T/bare.img $T/one.img --swap 8 >/dev/null 2>&1 || fail "one size given"
+$TT info $T/one.img > $T/parts.txt || fail "one size partition list"
+grep -q "8 *Linux swap *Swap .* 16384 " $T/parts.txt || fail "given swap size"
+grep -q "9 */var *Ext2 .* 262144 " $T/parts.txt || fail "other one at the default"
+# the same after a trip through our own .tbk, which keeps the empty entries only in the map it writes back
+rm -f $T/trip.img
+$TT restore $T/def.tbk $T/trip.img >/dev/null 2>&1 || fail "restore of our backup"
+$TT info $T/trip.img > $T/parts.txt || fail "round trip partition list"
+grep -q "8 *Linux swap *Swap .* 262144 " $T/parts.txt || fail "swap after round trip"
+grep -q "9 */var *Ext2 .* 262144 " $T/parts.txt || fail "var after round trip"
+$TT cat $T/trip.img /MFS/Recording/stream4 | cmp - $T/layout.bin || fail "stream after round trip"
 ok "restore with resized swap and /var"
 
 # optional: real backups. TT_REAL_LIVE=/path/to/a.tbk checks restore(original) == restore(live backup written by us)

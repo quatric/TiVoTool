@@ -73,6 +73,8 @@ tt_disk *tt_disk_open(const char *path, int rw, const char *cache, char *err, si
 tt_disk *tt_disk_from_src(tt_src *s, const char *fmt, char *err, size_t el);
 void tt_disk_close(tt_disk *d);
 int tt_apm_parse(tt_disk *d);
+/* for sizes left at 0: 128 MiB where d has only the empty entry an MFS Tools backup leaves for swap or /var */
+void tt_disk_default_sizes(const tt_disk *d, uint64_t *swap_mib, uint64_t *var_mib);
 /* a read-only view of d with swap and /var at new sizes (0 keeps one); close it before d */
 tt_disk *tt_disk_resized(tt_disk *d, uint64_t swap_mib, uint64_t var_mib, char *err, size_t el);
 /* partition-relative sector access */
@@ -245,7 +247,7 @@ typedef struct {
     volatile int *cancel;
     int truncate; /* raw .img only: stop after the last non-zero data (a smaller file; it reads back like the full
                      image) */
-    uint64_t swap_mib, var_mib; /* restore only: new partition sizes, 0 keeps the source's */
+    uint64_t swap_mib, var_mib; /* restore only: new partition sizes; 0 keeps the source's, or makes a missing one */
 } tt_copy_opts;
 /* Back up a source (raw device / raw image / vhd / zip) to a file. */
 int tt_backup(const char *src, const char *dst, const tt_copy_opts *o, char *err, size_t el);

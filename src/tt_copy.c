@@ -1168,11 +1168,20 @@ static int write_out(tt_disk *d, int src_swabbed, const char *dst, const tt_copy
     return 0;
 }
 
-/* write_out, with swap and /var resized first when asked */
+/* write_out, with swap and /var resized first when asked. A restore that writes a disk also makes the ones an MFS
+ * Tools backup left out, as the TiVo needs both. */
 static int write_sized(tt_disk *d, int src_swabbed, const char *dst, const tt_copy_opts *o, char *err, size_t el)
 {
-    if (!o->swap_mib && !o->var_mib) return write_out(d, src_swabbed, dst, o, err, el);
-    tt_disk *r = tt_disk_resized(d, o->swap_mib, o->var_mib, err, el);
+    uint64_t swap = o->swap_mib, var = o->var_mib;
+    int backup = ends_with(dst, ".tbk") || ends_with(dst, ".bak");
+    if (tt_is_drive_path(dst) || ends_with(dst, ".vhd") ||
+        (!backup && (o->fmt == TT_OUT_RAW || o->fmt == TT_OUT_VHD))) {
+        tt_disk_default_sizes(d, &swap, &var);
+        if (swap != o->swap_mib) fprintf(stderr, "Creating a %llu MiB swap partition\n", (unsigned long long)swap);
+        if (var != o->var_mib) fprintf(stderr, "Creating a %llu MiB /var partition\n", (unsigned long long)var);
+    }
+    if (!swap && !var) return write_out(d, src_swabbed, dst, o, err, el);
+    tt_disk *r = tt_disk_resized(d, swap, var, err, el);
     if (!r) return -1;
     int rc = write_out(r, src_swabbed, dst, o, err, el);
     tt_disk_close(r);

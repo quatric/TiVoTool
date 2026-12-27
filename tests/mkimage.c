@@ -259,11 +259,15 @@ int main(int argc, char **argv)
 
     /* --bare: consistent, with the empty swap and /var entries an MFS Tools backup leaves behind */
     if (argc > 2 && !strcmp(argv[2], "--bare")) {
-        apm(0, 10, 1, APP_START - 1, "Apple", "Apple_partition_map");
-        apm(1, 10, APP_START, APP_SEC, "MFS application region", "MFS");
-        apm(2, 10, MEDIA_START, MEDIA_SEC, "MFS media region", "MFS");
-        for (int i = 3; i < 10; i++)
-            apm(i, 10, APP_START, 0, "Unused", "Apple_Free");
+        apm(0, 11, 1, APP_START - 1, "Apple", "Apple_partition_map");
+        for (int i = 1; i < 9; i++)
+            apm(i, 11, APP_START, 0, "Unused", "Apple_Free");
+        apm(9, 11, APP_START, APP_SEC, "MFS application region", "MFS");
+        apm(10, 11, MEDIA_START, MEDIA_SEC, "MFS media region", "MFS");
+        uint8_t *vh = vol(0);
+        memset(vh + 0x24, 0, 0x80);
+        strcpy((char *)vh + 0x24, "/dev/hda10 /dev/hda11");
+        set_crc(vh, 232, 8);
     }
 
     /* optional: byte-swap the whole disk like a Series 1 dd conv=swab dump */
